@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile storing account metadata isolated to the profile owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID of the user.",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Sign-In.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address (owner-only read).",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Profile avatar URL or empty string.",
+          "maxLength": 1024
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "photoURL",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmailAnalysis": {
+      "title": "EmailAnalysis",
+      "description": "Saved email spam classification record belonging to a specific user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique record identifier matching the Firestore document ID.",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent user document.",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 analysis timestamp used for trend charts and sorting.",
+          "maxLength": 64
+        },
+        "prediction": {
+          "type": "string",
+          "enum": ["SPAM", "NOT_SPAM"],
+          "description": "Active classification verdict.",
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "description": "Automated sub-category label (e.g., Phishing, Scam, Transactional).",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "categoryDescription": {
+          "type": "string",
+          "description": "Short explanation of the assigned sub-category.",
+          "maxLength": 500
+        },
+        "spamScore": {
+          "type": "number",
+          "description": "Estimated spam score from 0 to 100."
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Classification confidence score from 0 to 100."
+        },
+        "thresholdApplied": {
+          "type": "number",
+          "description": "Threshold value between 0.0 and 1.0 applied during analysis."
+        },
+        "isManualOverride": {
+          "type": "boolean",
+          "description": "Whether the user flagged this record as misclassified."
+        },
+        "originalPrediction": {
+          "type": "string",
+          "enum": ["SPAM", "NOT_SPAM"],
+          "description": "Initial classifier verdict before any manual override.",
+          "maxLength": 16
+        },
+        "flaggedAt": {
+          "type": "string",
+          "description": "ISO timestamp when flagged, or empty string if not overridden.",
+          "maxLength": 64
+        },
+        "explanation": {
+          "type": "string",
+          "description": "Natural-language summary of classification signals.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "detectedPatterns": {
+          "type": "array",
+          "description": "List of up to 30 detected threat signals."
+        },
+        "riskFactors": {
+          "type": "object",
+          "description": "Structured risk scores across urgency, financial, phishing, and structural factors."
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Surface structural email metrics (charCount, wordCount, linkCount, etc.)."
+        },
+        "inputSnapshot": {
+          "type": "object",
+          "description": "Sanitized email subject, sender, body, and snippet."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was persisted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "timestamp",
+        "prediction",
+        "category",
+        "categoryDescription",
+        "spamScore",
+        "confidence",
+        "thresholdApplied",
+        "isManualOverride",
+        "originalPrediction",
+        "flaggedAt",
+        "explanation",
+        "detectedPatterns",
+        "riskFactors",
+        "metrics",
+        "inputSnapshot",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-only user profile documents."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": {
+        "$ref": "#/entities/EmailAnalysis"
+      },
+      "description": "Per-user private email spam classification history records."
+    }
+  }
+}

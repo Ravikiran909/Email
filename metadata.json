@@ -1,0 +1,6 @@
+{
+  "name": "Email Spam Detection Using Machine Learning",
+  "description": "Email spam detection workspace with risk factor breakdown, 30-day analytics dashboard, user accounts, and history export.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
