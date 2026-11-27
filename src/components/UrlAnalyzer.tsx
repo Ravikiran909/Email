@@ -88,7 +88,7 @@ export const UrlAnalyzer: React.FC<UrlAnalyzerProps> = ({
     setSavedId(null);
   };
 
-  const handleCopyReport = () => {
+  const handleCopyReport = async () => {
     if (!result) return;
     const report = `[URL Threat Analysis]
 Verdict: ${result.verdict} (${result.prediction})
@@ -99,9 +99,13 @@ URL: ${result.components.normalizedUrl}
 Host: ${result.components.hostname}
 Detected Signals: ${result.detectedSignals.join('; ') || 'None'}
 Summary: ${result.explanation}`;
-    navigator.clipboard.writeText(report);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard write may be blocked by browser permissions
+    }
   };
 
   const handleSave = async () => {

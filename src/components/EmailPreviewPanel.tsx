@@ -54,7 +54,9 @@ function tokenizeHighlightedText(
 
   const cleanCues = Array.from(
     new Set(cues.map((c) => c.trim()).filter((c) => c.length >= 2))
-  ).sort((a, b) => b.length - a.length);
+  )
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 25);
 
   const parts: string[] = ['https?:\\/\\/[^\\s<>"\')]+'];
   if (cleanCues.length > 0) {

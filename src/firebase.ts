@@ -169,9 +169,9 @@ export function buildFirestoreAnalysisPayload(
     spamScore: Math.round(clamp(result.spamScore, 0, 100)),
     confidence: Math.round(clamp(result.confidence, 0, 100)),
     thresholdApplied: Number(clamp(result.thresholdApplied ?? 0.45, 0, 1).toFixed(2)),
-    isManualOverride: Boolean(result.isManualOverride),
-    originalPrediction,
-    flaggedAt: clampString(result.flaggedAt, 64, ''),
+    isManualOverride: false,
+    originalPrediction: prediction,
+    flaggedAt: '',
     explanation: nonEmptyString(result.explanation, 1000, 'Email classification completed.'),
     detectedPatterns: Array.isArray(result.detectedPatterns)
       ? result.detectedPatterns
@@ -228,12 +228,23 @@ export async function ensureUserProfile(user: User): Promise<boolean> {
   try {
     const existingSnap = await getDoc(userRef);
     if (existingSnap.exists()) {
-      await updateDoc(userRef, {
-        displayName,
-        email,
-        photoURL,
-        updatedAt: serverTimestamp(),
-      });
+      const existingData = existingSnap.data();
+      if (
+        existingData &&
+        typeof existingData.uid === 'string' &&
+        existingData.uid === user.uid &&
+        existingData.createdAt != null &&
+        (existingData.displayName !== displayName ||
+          existingData.email !== email ||
+          existingData.photoURL !== photoURL)
+      ) {
+        await updateDoc(userRef, {
+          displayName,
+          email,
+          photoURL,
+          updatedAt: serverTimestamp(),
+        });
+      }
       return false;
     } else {
       await setDoc(userRef, {
@@ -290,9 +301,36 @@ export function subscribeToUserAnalyses(
             flaggedAt: typeof data.flaggedAt === 'string' && data.flaggedAt ? data.flaggedAt : undefined,
             explanation: String(data.explanation || ''),
             detectedPatterns: Array.isArray(data.detectedPatterns) ? data.detectedPatterns : [],
-            riskFactors: data.riskFactors,
-            metrics: data.metrics,
-            inputSnapshot: data.inputSnapshot,
+            riskFactors: {
+              urgencyRisk: sanitizeRiskFactor(data.riskFactors?.urgencyRisk, 'Urgency & Pressure'),
+              financialRisk: sanitizeRiskFactor(
+                data.riskFactors?.financialRisk,
+                'Financial & Reward Bait'
+              ),
+              phishingRisk: sanitizeRiskFactor(
+                data.riskFactors?.phishingRisk,
+                'Credential & Identity Harvesting'
+              ),
+              structuralRisk: sanitizeRiskFactor(
+                data.riskFactors?.structuralRisk,
+                'Stylistic & Structural Anomalies'
+              ),
+            },
+            metrics: {
+              charCount: Number(data.metrics?.charCount ?? 0),
+              wordCount: Number(data.metrics?.wordCount ?? 0),
+              sentenceCount: Number(data.metrics?.sentenceCount ?? 1),
+              capsRatioPercent: Number(data.metrics?.capsRatioPercent ?? 0),
+              exclamationCount: Number(data.metrics?.exclamationCount ?? 0),
+              dollarSignCount: Number(data.metrics?.dollarSignCount ?? 0),
+              linkCount: Number(data.metrics?.linkCount ?? 0),
+            },
+            inputSnapshot: {
+              subject: String(data.inputSnapshot?.subject || '(No Subject)'),
+              sender: String(data.inputSnapshot?.sender || '(Unspecified Sender)'),
+              body: String(data.inputSnapshot?.body || ''),
+              snippet: String(data.inputSnapshot?.snippet || ''),
+            },
           };
         })
         .sort(

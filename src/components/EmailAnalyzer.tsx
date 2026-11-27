@@ -95,14 +95,14 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
     }
   };
 
-  const handleCopyResult = () => {
+  const handleCopyResult = async () => {
     if (!currentResult) return;
-    const rawText = `${currentResult.inputSnapshot.subject} ${currentResult.inputSnapshot.sender} ${currentResult.inputSnapshot.body}`.toLowerCase();
+    const rawText = `${currentResult.inputSnapshot?.subject || ''} ${currentResult.inputSnapshot?.sender || ''} ${currentResult.inputSnapshot?.body || ''}`.toLowerCase();
     const scoreSummary = {
-      phishingScore: currentResult.riskFactors.phishingRisk.score,
-      financialScore: currentResult.riskFactors.financialRisk.score,
-      urgencyScore: currentResult.riskFactors.urgencyRisk.score,
-      structuralScore: currentResult.riskFactors.structuralRisk.score,
+      phishingScore: currentResult.riskFactors?.phishingRisk?.score ?? 0,
+      financialScore: currentResult.riskFactors?.financialRisk?.score ?? 0,
+      urgencyScore: currentResult.riskFactors?.urgencyRisk?.score ?? 0,
+      structuralScore: currentResult.riskFactors?.structuralRisk?.score ?? 0,
     };
     const tagsList = (
       currentResult.tags && currentResult.tags.length > 0
@@ -132,13 +132,17 @@ Primary Category: ${currentResult.category}
 Auto-Tagged Categories: ${tagsList.join(', ')}
 Multi-Category Breakdown: ${breakdownSummary || 'None'}
 Estimated Spam Score: ${currentResult.spamScore}%
-Subject: ${currentResult.inputSnapshot.subject}
-Detected Patterns: ${currentResult.detectedPatterns.join(', ')}
+Subject: ${currentResult.inputSnapshot?.subject || '(No Subject)'}
+Detected Patterns: ${(currentResult.detectedPatterns || []).join(', ')}
 Explanation: ${currentResult.explanation}`;
 
-    navigator.clipboard.writeText(summaryText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard write permissions may be denied in some iframe environments
+    }
   };
 
   return (
@@ -420,12 +424,12 @@ Explanation: ${currentResult.explanation}`;
               !currentResult.isManualOverride && effectivePrediction !== currentResult.prediction;
 
             // Compute automated category and multi-label content tags dynamically
-            const fullRawText = `${currentResult.inputSnapshot.subject} ${currentResult.inputSnapshot.sender} ${currentResult.inputSnapshot.body}`.toLowerCase();
+            const fullRawText = `${currentResult.inputSnapshot?.subject || ''} ${currentResult.inputSnapshot?.sender || ''} ${currentResult.inputSnapshot?.body || ''}`.toLowerCase();
             const scoreSummary = {
-              phishingScore: currentResult.riskFactors.phishingRisk.score,
-              financialScore: currentResult.riskFactors.financialRisk.score,
-              urgencyScore: currentResult.riskFactors.urgencyRisk.score,
-              structuralScore: currentResult.riskFactors.structuralRisk.score,
+              phishingScore: currentResult.riskFactors?.phishingRisk?.score ?? 0,
+              financialScore: currentResult.riskFactors?.financialRisk?.score ?? 0,
+              urgencyScore: currentResult.riskFactors?.urgencyRisk?.score ?? 0,
+              structuralScore: currentResult.riskFactors?.structuralRisk?.score ?? 0,
             };
             const categoryInfo = determineEmailCategory(effectivePrediction, fullRawText, scoreSummary);
             const autoTags = deriveEmailCategoryTags(effectivePrediction, fullRawText, scoreSummary);

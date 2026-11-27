@@ -144,13 +144,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
   };
 
-  const handleCopyBody = (id: string, body: string, e?: React.MouseEvent) => {
+  const handleCopyBody = async (id: string, body: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    navigator.clipboard.writeText(body);
-    setCopiedBodyId(id);
-    setTimeout(() => {
-      setCopiedBodyId((curr) => (curr === id ? null : curr));
-    }, 2000);
+    try {
+      await navigator.clipboard.writeText(body);
+      setCopiedBodyId(id);
+      setTimeout(() => {
+        setCopiedBodyId((curr) => (curr === id ? null : curr));
+      }, 2000);
+    } catch {
+      // Clipboard permissions may be denied in some iframe environments
+    }
   };
 
   const handleReanalyze = async (item: PredictionResult, e?: React.MouseEvent) => {

@@ -261,11 +261,15 @@ export const QrScanner: React.FC<QrScannerProps> = ({
     setCameraError(null);
   };
 
-  const handleCopyPayload = () => {
+  const handleCopyPayload = async () => {
     if (!parsedQr) return;
-    navigator.clipboard.writeText(parsedQr.rawContent);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(parsedQr.rawContent);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard permissions may be blocked in some iframe environments
+    }
   };
 
   const handleSave = async () => {

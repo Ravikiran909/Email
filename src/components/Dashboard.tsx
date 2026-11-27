@@ -1225,12 +1225,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       stroke="#6366f1"
                       strokeWidth={2.5}
                       activeDot={{ r: 6, fill: '#4f46e5', stroke: '#ffffff', strokeWidth: 2 }}
-                      dot={(props: any) => {
-                        const { cx, cy, payload } = props;
+                      dot={(props: { cx?: number; cy?: number; payload?: { id?: string; prediction?: string }; index?: number }) => {
+                        const { cx, cy, payload, index } = props;
+                        if (cx == null || cy == null || !payload) {
+                          return <g key={`empty-dot-${index ?? 0}`} />;
+                        }
                         const isSpam = payload.prediction === 'SPAM';
                         return (
                           <circle
-                            key={`dot-${payload.id || cx}`}
+                            key={`dot-${payload.id || index || cx}`}
                             cx={cx}
                             cy={cy}
                             r={4}

@@ -140,13 +140,16 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
         { label: '1 spam', color: '#f43f5e' },
       ];
     }
-    const mid = Math.max(1, Math.round(max / 2));
-    return [
+    const mid = Math.round(max / 2);
+    const stops = [
       { label: '0', color: '#f1f5f9' },
       { label: '1', color: colorScale(1) },
-      { label: `${mid}`, color: colorScale(mid) },
-      { label: `${max}`, color: colorScale(max) },
     ];
+    if (mid > 1 && mid < max) {
+      stops.push({ label: `${mid}`, color: colorScale(mid) });
+    }
+    stops.push({ label: `${max}`, color: colorScale(max) });
+    return stops;
   }, [metricMode, maxMetricValue, colorScale]);
 
   const handleSvgMouseMove = (
@@ -367,8 +370,8 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
                 {metricMode === 'volume' ? 'Spam Count:' : 'Avg Risk:'}
               </span>
               <div className="flex items-center gap-1.5">
-                {legendStops.map((stop) => (
-                  <div key={stop.label} className="flex items-center gap-1">
+                {legendStops.map((stop, idx) => (
+                  <div key={`${stop.label}-${idx}`} className="flex items-center gap-1">
                     <span
                       style={{ backgroundColor: stop.color }}
                       className="w-3.5 h-2.5 rounded-xs border border-slate-300 inline-block"
