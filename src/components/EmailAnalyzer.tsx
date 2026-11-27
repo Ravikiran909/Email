@@ -28,6 +28,7 @@ import { SAMPLE_EMAILS } from '../data/sampleEmails';
 import {
   deriveConfidenceAssessment,
   deriveEmailCategoryTags,
+  deriveMultiCategoryBreakdown,
   determineEmailCategory,
 } from '../services/spamAnalysisService';
 import { EmailPreviewPanel } from './EmailPreviewPanel';
@@ -115,12 +116,21 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
       isManualOverride: currentResult.isManualOverride,
       riskFactors: scoreSummary,
     });
+    const breakdownSummary = deriveMultiCategoryBreakdown(
+      currentResult.prediction,
+      rawText,
+      scoreSummary
+    )
+      .filter((item) => item.detected)
+      .map((item) => `${item.category} (${item.score}%)`)
+      .join(', ');
 
     const summaryText = `[Spam Analysis Summary]
 Classification: ${currentResult.prediction}
 Confidence Score: ${confidenceSummary.level} (${confidenceSummary.score}%)
 Primary Category: ${currentResult.category}
 Auto-Tagged Categories: ${tagsList.join(', ')}
+Multi-Category Breakdown: ${breakdownSummary || 'None'}
 Estimated Spam Score: ${currentResult.spamScore}%
 Subject: ${currentResult.inputSnapshot.subject}
 Detected Patterns: ${currentResult.detectedPatterns.join(', ')}
@@ -419,6 +429,12 @@ Explanation: ${currentResult.explanation}`;
             };
             const categoryInfo = determineEmailCategory(effectivePrediction, fullRawText, scoreSummary);
             const autoTags = deriveEmailCategoryTags(effectivePrediction, fullRawText, scoreSummary);
+            const categoryBreakdown = deriveMultiCategoryBreakdown(
+              effectivePrediction,
+              fullRawText,
+              scoreSummary
+            );
+            const activeBreakdownLabels = categoryBreakdown.filter((item) => item.detected);
             const confidenceAssessment = deriveConfidenceAssessment({
               spamScore: currentResult.spamScore,
               threshold,
@@ -451,6 +467,7 @@ Explanation: ${currentResult.explanation}`;
                   return <Megaphone className="w-3.5 h-3.5" />;
                 case 'Social':
                   return <Users className="w-3.5 h-3.5" />;
+                case 'Scam':
                 case 'Financial Scam':
                   return <Banknote className="w-3.5 h-3.5" />;
                 case 'Transactional':
@@ -459,6 +476,28 @@ Explanation: ${currentResult.explanation}`;
                   return <Briefcase className="w-3.5 h-3.5" />;
                 default:
                   return <Tag className="w-3.5 h-3.5" />;
+              }
+            };
+
+            const getBreakdownBarColor = (tone: string, detected: boolean) => {
+              if (!detected) return 'bg-slate-200';
+              switch (tone) {
+                case 'danger':
+                  return 'bg-rose-500';
+                case 'warning':
+                  return 'bg-red-500';
+                case 'amber':
+                  return 'bg-amber-500';
+                case 'purple':
+                  return 'bg-purple-500';
+                case 'sky':
+                  return 'bg-sky-500';
+                case 'emerald':
+                  return 'bg-emerald-500';
+                case 'blue':
+                  return 'bg-blue-500';
+                default:
+                  return 'bg-slate-500';
               }
             };
 
@@ -707,6 +746,36 @@ Explanation: ${currentResult.explanation}`;
                       </span>
                       <span>100% (High Risk)</span>
                     </div>
+
+                    {/* Multi-Category Labels Alongside Spam Score */}
+                    <div
+                      data-testid="score-category-labels"
+                      className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5"
+                    >
+                      <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
+                        Categories:
+                      </span>
+                      {activeBreakdownLabels.length > 0 ? (
+                        activeBreakdownLabels.map((item) => (
+                          <span
+                            key={item.category}
+                            title={item.reason}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${getTagToneClasses(
+                              item.tone
+                            )}`}
+                          >
+                            {getTagIcon(item.category)}
+                            <span>{item.category}</span>
+                            <span className="font-mono opacity-80">{item.score}%</span>
+                          </span>
+                        ))
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold bg-slate-50 text-slate-700 border-slate-200">
+                          {getTagIcon(effectiveCategory)}
+                          <span>{effectiveCategory}</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Sensitivity Override Notice if Verdict Changed */}
@@ -771,35 +840,76 @@ Explanation: ${currentResult.explanation}`;
                       </div>
                     </div>
 
-                    {/* Multi-Label Content Tags */}
-                    <div className="space-y-1.5">
+                    {/* Multi-Category Breakdown Matrix */}
+                    <div className="space-y-2">
                       <div className="flex items-center justify-between text-[11px] text-slate-500">
                         <span className="font-semibold text-slate-700">
-                          Auto-Tagged Categories ({autoTags.length})
+                          Multi-Category Breakdown ({activeBreakdownLabels.length} active)
                         </span>
-                        <span>Matched from content &amp; risk cues</span>
+                        <span>Per-category signal strength</span>
                       </div>
                       <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
-                        {autoTags.map((item) => (
+                        {categoryBreakdown.map((item) => (
                           <div
-                            key={item.tag}
-                            className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
+                            key={item.category}
+                            className={`px-3 py-2.5 space-y-1.5 ${
+                              item.detected ? 'bg-white' : 'bg-slate-50/40 opacity-75'
+                            }`}
                           >
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-semibold shrink-0 ${getTagToneClasses(
-                                item.tone
-                              )}`}
-                            >
-                              {getTagIcon(item.tag)}
-                              <span>{item.tag}</span>
-                            </span>
-                            <span className="text-[11px] text-slate-500 text-right truncate">
-                              {item.reason}
-                            </span>
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold shrink-0 text-[11px] ${
+                                    item.detected
+                                      ? getTagToneClasses(item.tone)
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  }`}
+                                >
+                                  {getTagIcon(item.category)}
+                                  <span>{item.category}</span>
+                                </span>
+                                <span className="text-[11px] text-slate-500 truncate">
+                                  {item.reason}
+                                </span>
+                              </div>
+                              <span
+                                className={`font-mono tabular-nums font-bold shrink-0 ${
+                                  item.detected ? 'text-slate-900' : 'text-slate-400'
+                                }`}
+                              >
+                                {item.score}%
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                style={{ width: `${item.score}%` }}
+                                className={`h-full transition-all duration-300 ${getBreakdownBarColor(
+                                  item.tone,
+                                  item.detected
+                                )}`}
+                              />
+                            </div>
                           </div>
                         ))}
                       </div>
                     </div>
+
+                    {/* Multi-Label Content Tags */}
+                    {autoTags.length > 0 && (
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="font-semibold text-slate-600">Applied Tags:</span>
+                        {autoTags.map((item, idx) => (
+                          <React.Fragment key={item.tag}>
+                            {idx > 0 && (
+                              <span aria-hidden="true" className="text-slate-300">
+                                ·
+                              </span>
+                            )}
+                            <span className="font-medium text-slate-700">{item.tag}</span>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                 {/* Risk Factor Breakdown */}

@@ -1,4 +1,5 @@
 import {
+  CategoryBreakdownItem,
   EmailAnalysisRequest,
   EmailCategoryTag,
   PredictionResult,
@@ -284,6 +285,149 @@ export function deriveEmailCategoryTags(
   }
 
   return tags;
+}
+
+/**
+ * Produces a multi-category signal breakdown (Phishing, Promotional, Scam, Urgent,
+ * plus Social/Transactional/Workplace when active) with per-category intensity scores.
+ */
+export function deriveMultiCategoryBreakdown(
+  prediction: 'SPAM' | 'NOT_SPAM',
+  fullText: string,
+  scores: {
+    phishingScore: number;
+    financialScore: number;
+    urgencyScore: number;
+    structuralScore: number;
+  }
+): CategoryBreakdownItem[] {
+  const lower = fullText.toLowerCase();
+
+  const phishingHits = Array.from(
+    new Set([
+      ...PHISHING_TRIGGERS.filter((k) => lower.includes(k)),
+      ...PHISHING_CATEGORY_KEYWORDS.filter((k) => lower.includes(k)),
+    ])
+  );
+  const phishingIntensity = Math.min(
+    100,
+    Math.max(scores.phishingScore, phishingHits.length * 25)
+  );
+
+  const financialHits = Array.from(
+    new Set([
+      ...FINANCIAL_TRIGGERS.filter((k) => lower.includes(k)),
+      ...FINANCIAL_CATEGORY_KEYWORDS.filter((k) => lower.includes(k)),
+    ])
+  );
+  const scamIntensity = Math.min(
+    100,
+    Math.max(scores.financialScore, financialHits.length * 25)
+  );
+
+  const urgencyHits = URGENCY_TRIGGERS.filter((k) => lower.includes(k));
+  const urgentIntensity = Math.min(
+    100,
+    Math.max(scores.urgencyScore, urgencyHits.length * 25)
+  );
+
+  const promoHits = PROMOTIONAL_KEYWORDS.filter((k) => lower.includes(k));
+  const promoIntensity = Math.min(
+    100,
+    promoHits.length * 28 +
+      (lower.includes('gift card') || lower.includes('sweepstakes') ? 15 : 0)
+  );
+
+  const items: CategoryBreakdownItem[] = [
+    {
+      category: 'Phishing',
+      score: phishingIntensity,
+      detected: phishingIntensity >= 25 || phishingHits.length > 0,
+      matchedCues: phishingHits.slice(0, 4),
+      reason:
+        phishingHits.length > 0
+          ? `Matched ${phishingHits.slice(0, 2).join(', ')}`
+          : phishingIntensity >= 25
+          ? 'Elevated credential/link risk'
+          : 'No credential harvesting cues',
+      tone: 'danger',
+    },
+    {
+      category: 'Scam',
+      score: scamIntensity,
+      detected: scamIntensity >= 25 || financialHits.length > 0,
+      matchedCues: financialHits.slice(0, 4),
+      reason:
+        financialHits.length > 0
+          ? `Matched ${financialHits.slice(0, 2).join(', ')}`
+          : scamIntensity >= 25
+          ? 'Elevated monetary lure risk'
+          : 'No advance-fee or payout bait',
+      tone: 'amber',
+    },
+    {
+      category: 'Urgent',
+      score: urgentIntensity,
+      detected: urgentIntensity >= 25 || urgencyHits.length > 0,
+      matchedCues: urgencyHits.slice(0, 4),
+      reason:
+        urgencyHits.length > 0
+          ? `Matched ${urgencyHits.slice(0, 2).join(', ')}`
+          : urgentIntensity >= 25
+          ? 'Elevated pressure & deadline cues'
+          : 'No artificial urgency pressure',
+      tone: 'warning',
+    },
+    {
+      category: 'Promotional',
+      score: promoIntensity,
+      detected: promoHits.length > 0,
+      matchedCues: promoHits.slice(0, 4),
+      reason:
+        promoHits.length > 0
+          ? `Matched ${promoHits.slice(0, 2).join(', ')}`
+          : 'No promotional offer or prize cues',
+      tone: 'purple',
+    },
+  ];
+
+  const socialHits = SOCIAL_KEYWORDS.filter((k) => lower.includes(k));
+  if (socialHits.length > 0) {
+    items.push({
+      category: 'Social',
+      score: Math.min(100, socialHits.length * 30),
+      detected: true,
+      matchedCues: socialHits.slice(0, 4),
+      reason: `Matched ${socialHits.slice(0, 2).join(', ')}`,
+      tone: 'sky',
+    });
+  }
+
+  const transactionalHits = TRANSACTIONAL_KEYWORDS.filter((k) => lower.includes(k));
+  if (transactionalHits.length > 0 && prediction === 'NOT_SPAM') {
+    items.push({
+      category: 'Transactional',
+      score: Math.min(100, transactionalHits.length * 30),
+      detected: true,
+      matchedCues: transactionalHits.slice(0, 4),
+      reason: `Matched ${transactionalHits.slice(0, 2).join(', ')}`,
+      tone: 'emerald',
+    });
+  }
+
+  const workplaceHits = WORKPLACE_KEYWORDS.filter((k) => lower.includes(k));
+  if (workplaceHits.length > 0 && prediction === 'NOT_SPAM') {
+    items.push({
+      category: 'Workplace',
+      score: Math.min(100, workplaceHits.length * 30),
+      detected: true,
+      matchedCues: workplaceHits.slice(0, 4),
+      reason: `Matched ${workplaceHits.slice(0, 2).join(', ')}`,
+      tone: 'blue',
+    });
+  }
+
+  return items.sort((a, b) => b.score - a.score);
 }
 
 export type ConfidenceLevel = 'High' | 'Medium' | 'Low';
@@ -640,6 +784,7 @@ export function runSpamAnalysis(
   };
   const categoryInfo = determineEmailCategory(prediction, fullText, scoreSummary);
   const autoTags = deriveEmailCategoryTags(prediction, fullText, scoreSummary);
+  const categoryBreakdown = deriveMultiCategoryBreakdown(prediction, fullText, scoreSummary);
 
   const explanation = isSpam
     ? `Classification flagged this message as SPAM (${boundedScore}% risk score · ${categoryInfo.category}). Key threat signals detected: ${allDetectedPatterns.slice(0, 2).join(' and ') || 'suspicious threat patterns'}.`
@@ -652,6 +797,7 @@ export function runSpamAnalysis(
     category: categoryInfo.category,
     categoryDescription: categoryInfo.description,
     tags: autoTags,
+    categoryBreakdown,
     spamScore: boundedScore,
     confidence,
     thresholdApplied: threshold,

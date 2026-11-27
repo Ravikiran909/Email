@@ -19,6 +19,15 @@ export interface EmailCategoryTag {
   tone: 'danger' | 'warning' | 'purple' | 'sky' | 'amber' | 'emerald' | 'blue' | 'slate';
 }
 
+export interface CategoryBreakdownItem {
+  category: string;
+  score: number; // 0 to 100
+  detected: boolean;
+  matchedCues: string[];
+  reason: string;
+  tone: 'danger' | 'warning' | 'purple' | 'sky' | 'amber' | 'emerald' | 'blue' | 'slate';
+}
+
 export interface PredictionResult {
   id: string;
   userId?: string;
@@ -27,6 +36,7 @@ export interface PredictionResult {
   category: string; // e.g., 'Phishing', 'Promotional', 'Urgent', 'Social', 'Scam', 'Workplace & Team', 'Transactional'
   categoryDescription?: string;
   tags?: EmailCategoryTag[];
+  categoryBreakdown?: CategoryBreakdownItem[];
   spamScore: number; // 0 to 100 (percentage)
   confidence: number; // 0 to 100
   thresholdApplied?: number; // 0.0 to 1.0 (default 0.45)
