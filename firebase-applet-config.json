@@ -1,12 +1,12 @@
 {
-  "projectId": "sustained-ensign-7hh41",
-  "appId": "1:273719001176:web:3078ae11fd88edfc6e4a2d",
-  "apiKey": "AIzaSyBnAANHWJWwk991U-76yGlZsGeiljaE18w",
-  "authDomain": "sustained-ensign-7hh41.firebaseapp.com",
+  "projectId": "gen-lang-client-0594243672",
+  "appId": "1:756741107048:web:51c9884687a4601e933add",
+  "apiKey": "AIzaSyC-G4P7wgQ9gORHGluCETMQrMCBB91cd5Q",
+  "authDomain": "gen-lang-client-0594243672.firebaseapp.com",
   "firestoreDatabaseId": "ai-studio-emailspamdetecti-d438c4a9-1ee0-4a85-a007-170aa2222d26",
-  "storageBucket": "sustained-ensign-7hh41.firebasestorage.app",
-  "messagingSenderId": "273719001176",
+  "storageBucket": "gen-lang-client-0594243672.firebasestorage.app",
+  "messagingSenderId": "756741107048",
   "measurementId": "",
-  "oAuthClientId": "273719001176-ocvnu5ek0mi5dp428dc9mb83bi1gm0hq.apps.googleusercontent.com",
+  "oAuthClientId": "756741107048-78mqm95ughou5874h922fvrva6u0a3ui.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

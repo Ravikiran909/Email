@@ -169,6 +169,179 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "NotificationSettings": {
+      "title": "NotificationSettings",
+      "description": "Per-user recurring daily high-threat spam digest notification schedule and thresholds.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Setting document ID (e.g., dailyDigest).",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent user document.",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether recurring daily high-threat email notifications are enabled."
+        },
+        "recipientEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Destination email address for daily threat summaries.",
+          "maxLength": 254
+        },
+        "dailyHourLocal": {
+          "type": "number",
+          "description": "Local hour (0-23) when the daily check triggers."
+        },
+        "triggerMode": {
+          "type": "string",
+          "enum": ["critical_only", "high_or_critical", "any_elevated"],
+          "description": "Minimum threat severity level required to trigger a daily digest email.",
+          "maxLength": 32
+        },
+        "minSpamScoreThreshold": {
+          "type": "number",
+          "description": "Minimum spam score (50-95) treated as high-risk activity."
+        },
+        "lastSentAt": {
+          "type": "string",
+          "description": "ISO timestamp of last sent daily digest email or empty string.",
+          "maxLength": 64
+        },
+        "lastSentDateKey": {
+          "type": "string",
+          "description": "Local YYYY-MM-DD key of the last sent digest to enforce once-daily frequency.",
+          "maxLength": 16
+        },
+        "skippedDateKey": {
+          "type": "string",
+          "description": "Local YYYY-MM-DD key if user dismissed/skipped today's digest.",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "enabled",
+        "recipientEmail",
+        "dailyHourLocal",
+        "triggerMode",
+        "minSpamScoreThreshold",
+        "lastSentAt",
+        "lastSentDateKey",
+        "skippedDateKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotificationLog": {
+      "title": "NotificationLog",
+      "description": "Immutable audit record of a dispatched daily spam threat summary email.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Log document ID matching Firestore document ID.",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent user document.",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 timestamp when the summary email was sent.",
+          "maxLength": 64
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Local YYYY-MM-DD date key for the summary.",
+          "maxLength": 16
+        },
+        "recipientEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Recipient email address.",
+          "maxLength": 254
+        },
+        "subject": {
+          "type": "string",
+          "description": "Email subject line sent via Gmail.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "alertLevel": {
+          "type": "string",
+          "enum": ["critical", "high", "elevated", "nominal"],
+          "description": "Evaluated threat level included in the summary.",
+          "maxLength": 16
+        },
+        "highThreatCount": {
+          "type": "number",
+          "description": "Number of high-threat items summarized."
+        },
+        "phishing24hCount": {
+          "type": "number",
+          "description": "Number of phishing attempts detected in the 24-hour window."
+        },
+        "peakSpamScore": {
+          "type": "number",
+          "description": "Highest spam score included in the summary."
+        },
+        "triggerType": {
+          "type": "string",
+          "enum": ["scheduled_daily", "manual_now"],
+          "description": "Whether the digest was triggered by the daily schedule or manually.",
+          "maxLength": 32
+        },
+        "gmailMessageId": {
+          "type": "string",
+          "description": "Returned Gmail API message identifier.",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when log record was persisted."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "sentAt",
+        "dateKey",
+        "recipientEmail",
+        "subject",
+        "alertLevel",
+        "highThreatCount",
+        "phishing24hCount",
+        "peakSpamScore",
+        "triggerType",
+        "gmailMessageId",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -183,6 +356,18 @@
         "$ref": "#/entities/EmailAnalysis"
       },
       "description": "Per-user private email spam classification history records."
+    },
+    "/users/{userId}/notificationSettings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/NotificationSettings"
+      },
+      "description": "Per-user recurring daily threat digest preferences and schedule state."
+    },
+    "/users/{userId}/notificationLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/NotificationLog"
+      },
+      "description": "Per-user immutable log of sent daily spam risk digest emails."
     }
   }
 }

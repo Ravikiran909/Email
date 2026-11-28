@@ -9,6 +9,7 @@ interface NavbarProps {
   setActiveTab: (tab: ActiveTab) => void;
   user: User | null;
   authLoading: boolean;
+  isSigningIn?: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -18,6 +19,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   setActiveTab,
   user,
   authLoading,
+  isSigningIn = false,
   onSignIn,
   onSignOut,
 }) => {
@@ -176,10 +178,20 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onSignIn}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors text-xs font-semibold shadow-xs whitespace-nowrap cursor-pointer"
+                disabled={isSigningIn}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors text-xs font-semibold shadow-xs whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Sign In with Google</span>
+                {isSigningIn ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    <span>Signing In...</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Sign In with Google</span>
+                  </>
+                )}
               </button>
             )}
 

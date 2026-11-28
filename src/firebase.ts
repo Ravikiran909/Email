@@ -10,10 +10,12 @@ import {
   getFirestore,
   doc,
   getDoc,
+  getDocs,
   getDocFromServer,
   collection,
   query,
   where,
+  limit,
   onSnapshot,
   setDoc,
   updateDoc,
@@ -23,13 +25,44 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { PredictionResult, RiskFactor, SpamPredictionLabel } from './types';
+import {
+  DailyDigestTriggerType,
+  DailyNotificationSettings,
+  NotificationLogEntry,
+  NotificationTriggerMode,
+  PredictionResult,
+  RiskFactor,
+  SpamPredictionLabel,
+} from './types';
+import { createDefaultNotificationSettings } from './services/dailyDigestService';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const typedFirebaseConfig = firebaseConfig as typeof firebaseConfig & {
+  firestoreDatabaseId?: string;
+};
+
+const app = initializeApp(typedFirebaseConfig);
+export const db = typedFirebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, typedFirebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const gmailProvider = new GoogleAuthProvider();
+gmailProvider.addScope(GMAIL_SEND_SCOPE);
+gmailProvider.setCustomParameters({ prompt: 'consent select_account' });
+
+// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage/Firestore)
+let cachedGmailAccessToken: string | null = null;
+
+export function getGmailAccessToken(): string | null {
+  return cachedGmailAccessToken;
+}
+
+export function clearGmailAccessToken(): void {
+  cachedGmailAccessToken = null;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -94,12 +127,78 @@ async function testConnection() {
 }
 void testConnection();
 
+export function formatAuthErrorMessage(error: unknown): string | null {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+
+  // Benign popup dismissal / duplicate click: clear silently without alarming the user
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/user-cancelled' ||
+    rawMessage.includes('popup-closed-by-user') ||
+    rawMessage.includes('cancelled-popup-request')
+  ) {
+    return null;
+  }
+
+  if (code === 'auth/popup-blocked' || rawMessage.includes('popup-blocked')) {
+    return 'Your browser blocked the Google sign-in popup. Please allow popups for this site or open the app in a new tab and try again.';
+  }
+
+  if (code === 'auth/unauthorized-domain' || rawMessage.includes('unauthorized-domain')) {
+    return 'This preview domain is not yet authorized in Firebase Authentication. Add the domain to Authorized Domains in the Firebase console or open the hosted app URL.';
+  }
+
+  if (code === 'auth/network-request-failed' || rawMessage.includes('network-request-failed')) {
+    return 'Network error while reaching Google Sign-In. Please check your connection and try again.';
+  }
+
+  if (code === 'auth/operation-not-allowed' || rawMessage.includes('operation-not-allowed')) {
+    return 'Google Sign-In is not enabled for this Firebase project yet. Enable Google under Authentication → Sign-in method.';
+  }
+
+  if (code === 'auth/too-many-requests' || rawMessage.includes('too-many-requests')) {
+    return 'Too many sign-in attempts in a short period. Please wait a moment and try again.';
+  }
+
+  if (
+    code === 'auth/account-exists-with-different-credential' ||
+    rawMessage.includes('account-exists-with-different-credential')
+  ) {
+    return 'An account with this email already exists using a different sign-in method.';
+  }
+
+  return rawMessage || 'Unable to complete Google sign-in. Please try again.';
+}
+
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    cachedGmailAccessToken = credential.accessToken;
+  }
   return result.user;
 }
 
+export async function connectGmailForNotifications(): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  const result = await signInWithPopup(auth, gmailProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Unable to obtain Gmail send access token from Google sign-in.');
+  }
+  cachedGmailAccessToken = credential.accessToken;
+  return { user: result.user, accessToken: credential.accessToken };
+}
+
 export async function signOutUser(): Promise<void> {
+  cachedGmailAccessToken = null;
   await signOut(auth);
 }
 
@@ -435,12 +534,218 @@ export async function seedInitialAnalysesInFirestore(
   if (samples.length === 0) return;
   const path = `users/${userId}/analyses`;
   try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'users', userId, 'analyses'), where('userId', '==', userId), limit(1))
+    );
+    if (!existingSnap.empty) return;
+
     const batch = writeBatch(db);
     samples.forEach((sample) => {
       const payload = buildFirestoreAnalysisPayload(sample, userId);
       batch.set(doc(db, 'users', userId, 'analyses', payload.id), payload);
     });
     await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// --- Recurring Daily Notification Settings & Audit Logs ---
+function normalizeTriggerMode(val: unknown): NotificationTriggerMode {
+  if (val === 'critical_only' || val === 'any_elevated') return val;
+  return 'high_or_critical';
+}
+
+export function subscribeToNotificationSettings(
+  userId: string,
+  userEmail: string | null | undefined,
+  onData: (settings: DailyNotificationSettings) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${userId}/notificationSettings/dailyDigest`;
+  const settingsRef = doc(db, 'users', userId, 'notificationSettings', 'dailyDigest');
+
+  return onSnapshot(
+    settingsRef,
+    (docSnap) => {
+      if (!docSnap.exists()) {
+        onData(createDefaultNotificationSettings(userId, userEmail));
+        return;
+      }
+      const data = docSnap.data();
+      onData({
+        id: 'dailyDigest',
+        userId: String(data.userId || userId),
+        enabled: Boolean(data.enabled),
+        recipientEmail: String(data.recipientEmail || userEmail || '').slice(0, 254),
+        dailyHourLocal: Math.round(clamp(Number(data.dailyHourLocal ?? 9), 0, 23)),
+        triggerMode: normalizeTriggerMode(data.triggerMode),
+        minSpamScoreThreshold: Math.round(
+          clamp(Number(data.minSpamScoreThreshold ?? 70), 50, 95)
+        ),
+        lastSentAt: String(data.lastSentAt || '').slice(0, 64),
+        lastSentDateKey: String(data.lastSentDateKey || '').slice(0, 16),
+        skippedDateKey: String(data.skippedDateKey || '').slice(0, 16),
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrappedError) {
+        if (onError && wrappedError instanceof Error) {
+          onError(wrappedError);
+        } else {
+          throw wrappedError;
+        }
+      }
+    }
+  );
+}
+
+export async function saveNotificationSettings(
+  userId: string,
+  settings: DailyNotificationSettings
+): Promise<void> {
+  const path = `users/${userId}/notificationSettings/dailyDigest`;
+  const settingsRef = doc(db, 'users', userId, 'notificationSettings', 'dailyDigest');
+  const safeUserId = sanitizeId(userId);
+  const mutableFields = {
+    enabled: Boolean(settings.enabled),
+    recipientEmail: clampString(settings.recipientEmail.trim(), 254, ''),
+    dailyHourLocal: Math.round(clamp(settings.dailyHourLocal, 0, 23)),
+    triggerMode: normalizeTriggerMode(settings.triggerMode),
+    minSpamScoreThreshold: Math.round(clamp(settings.minSpamScoreThreshold, 50, 95)),
+    lastSentAt: clampString(settings.lastSentAt, 64, ''),
+    lastSentDateKey: clampString(settings.lastSentDateKey, 16, ''),
+    skippedDateKey: clampString(settings.skippedDateKey, 16, ''),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const existingSnap = await getDoc(settingsRef);
+    if (existingSnap.exists()) {
+      await updateDoc(settingsRef, mutableFields);
+    } else {
+      await setDoc(settingsRef, {
+        id: 'dailyDigest',
+        userId: safeUserId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToNotificationLogs(
+  userId: string,
+  onData: (logs: NotificationLogEntry[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${userId}/notificationLogs`;
+  const logsQuery = query(
+    collection(db, 'users', userId, 'notificationLogs'),
+    where('userId', '==', userId)
+  );
+
+  return onSnapshot(
+    logsQuery,
+    (snapshot) => {
+      const logs: NotificationLogEntry[] = snapshot.docs
+        .map((docSnap) => {
+          const data = docSnap.data();
+          const alertLevel: NotificationLogEntry['alertLevel'] =
+            data.alertLevel === 'critical' ||
+            data.alertLevel === 'high' ||
+            data.alertLevel === 'elevated'
+              ? data.alertLevel
+              : 'nominal';
+          const triggerType: DailyDigestTriggerType =
+            data.triggerType === 'scheduled_daily' ? 'scheduled_daily' : 'manual_now';
+          return {
+            id: String(data.id || docSnap.id),
+            userId: String(data.userId || userId),
+            sentAt: String(data.sentAt || new Date().toISOString()),
+            dateKey: String(data.dateKey || ''),
+            recipientEmail: String(data.recipientEmail || ''),
+            subject: String(data.subject || ''),
+            alertLevel,
+            highThreatCount: Number(data.highThreatCount ?? 0),
+            phishing24hCount: Number(data.phishing24hCount ?? 0),
+            peakSpamScore: Number(data.peakSpamScore ?? 0),
+            triggerType,
+            gmailMessageId: String(data.gmailMessageId || ''),
+          };
+        })
+        .sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+      onData(logs);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedError) {
+        if (onError && wrappedError instanceof Error) {
+          onError(wrappedError);
+        } else {
+          throw wrappedError;
+        }
+      }
+    }
+  );
+}
+
+export async function saveNotificationLog(
+  userId: string,
+  entry: Omit<NotificationLogEntry, 'id' | 'userId'> & { id?: string }
+): Promise<NotificationLogEntry> {
+  const safeId = sanitizeId(
+    entry.id || `digest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  );
+  const safeUserId = sanitizeId(userId);
+  const path = `users/${userId}/notificationLogs/${safeId}`;
+  const alertLevel: NotificationLogEntry['alertLevel'] =
+    entry.alertLevel === 'critical' ||
+    entry.alertLevel === 'high' ||
+    entry.alertLevel === 'elevated'
+      ? entry.alertLevel
+      : 'nominal';
+
+  const triggerType: DailyDigestTriggerType =
+    entry.triggerType === 'scheduled_daily' ? 'scheduled_daily' : 'manual_now';
+
+  const payload = {
+    id: safeId,
+    userId: safeUserId,
+    sentAt: nonEmptyString(entry.sentAt, 64, new Date().toISOString()),
+    dateKey: nonEmptyString(entry.dateKey, 16, new Date().toISOString().slice(0, 10)),
+    recipientEmail: nonEmptyString(entry.recipientEmail, 254, 'user@example.com'),
+    subject: nonEmptyString(entry.subject, 240, 'Daily Threat Digest'),
+    alertLevel,
+    highThreatCount: Math.round(clamp(entry.highThreatCount, 0, 10000)),
+    phishing24hCount: Math.round(clamp(entry.phishing24hCount, 0, 10000)),
+    peakSpamScore: Math.round(clamp(entry.peakSpamScore, 0, 100)),
+    triggerType,
+    gmailMessageId: clampString(entry.gmailMessageId, 128, ''),
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'users', userId, 'notificationLogs', safeId), payload);
+    return {
+      id: payload.id,
+      userId: payload.userId,
+      sentAt: payload.sentAt,
+      dateKey: payload.dateKey,
+      recipientEmail: payload.recipientEmail,
+      subject: payload.subject,
+      alertLevel: payload.alertLevel,
+      highThreatCount: payload.highThreatCount,
+      phishing24hCount: payload.phishing24hCount,
+      peakSpamScore: payload.peakSpamScore,
+      triggerType: payload.triggerType,
+      gmailMessageId: payload.gmailMessageId,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

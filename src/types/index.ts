@@ -87,3 +87,36 @@ export interface DashboardStats {
   highestScore: number;
   lowestScore: number;
 }
+
+export type NotificationTriggerMode = 'critical_only' | 'high_or_critical' | 'any_elevated';
+
+export type DailyDigestTriggerType = 'scheduled_daily' | 'manual_now';
+
+export interface DailyNotificationSettings {
+  id: string;
+  userId: string;
+  enabled: boolean;
+  recipientEmail: string;
+  dailyHourLocal: number;
+  triggerMode: NotificationTriggerMode;
+  minSpamScoreThreshold: number;
+  lastSentAt: string;
+  lastSentDateKey: string;
+  skippedDateKey: string;
+}
+
+export interface NotificationLogEntry {
+  id: string;
+  userId: string;
+  sentAt: string;
+  dateKey: string;
+  recipientEmail: string;
+  subject: string;
+  alertLevel: 'critical' | 'high' | 'elevated' | 'nominal';
+  highThreatCount: number;
+  phishing24hCount: number;
+  peakSpamScore: number;
+  triggerType: DailyDigestTriggerType;
+  gmailMessageId: string;
+}
+

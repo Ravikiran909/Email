@@ -21,7 +21,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[-a-zA-Z0-9_]+$');
     }
 
     function incoming() {
@@ -53,7 +53,7 @@ service cloud.firestore {
         && factor.score is number && factor.score >= 0 && factor.score <= 100
         && factor.description is string && factor.description.size() <= 300
         && factor.detectedItems is list && factor.detectedItems.size() <= 25
-        && (factor.detectedItems.size() == 0 || (factor.detectedItems[0] is string && factor.detectedItems[0].size() <= 150));
+        && (factor.detectedItems.size() == 0 || (factor.detectedItems.size() > 0 && factor.detectedItems[0] is string && factor.detectedItems[0].size() <= 150));
     }
 
     function isValidRiskFactorsMap(rf) {
@@ -117,12 +117,65 @@ service cloud.firestore {
         && data.flaggedAt is string && data.flaggedAt.size() <= 64
         && data.explanation is string && data.explanation.size() >= 1 && data.explanation.size() <= 1000
         && data.detectedPatterns is list && data.detectedPatterns.size() <= 30
-        && (data.detectedPatterns.size() == 0 || (data.detectedPatterns[0] is string && data.detectedPatterns[0].size() <= 200))
+        && (data.detectedPatterns.size() == 0 || (data.detectedPatterns.size() > 0 && data.detectedPatterns[0] is string && data.detectedPatterns[0].size() <= 200))
         && isValidRiskFactorsMap(data.riskFactors)
         && isValidMetricsMap(data.metrics)
         && isValidInputSnapshot(data.inputSnapshot)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationSettings(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'enabled', 'recipientEmail', 'dailyHourLocal',
+          'triggerMode', 'minSpamScoreThreshold', 'lastSentAt',
+          'lastSentDateKey', 'skippedDateKey', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'enabled', 'recipientEmail', 'dailyHourLocal',
+          'triggerMode', 'minSpamScoreThreshold', 'lastSentAt',
+          'lastSentDateKey', 'skippedDateKey', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.enabled is bool
+        && data.recipientEmail is string && data.recipientEmail.size() <= 254
+        && data.dailyHourLocal is number && data.dailyHourLocal >= 0 && data.dailyHourLocal <= 23
+        && data.triggerMode in ['critical_only', 'high_or_critical', 'any_elevated']
+        && data.minSpamScoreThreshold is number && data.minSpamScoreThreshold >= 50 && data.minSpamScoreThreshold <= 95
+        && data.lastSentAt is string && data.lastSentAt.size() <= 64
+        && data.lastSentDateKey is string && data.lastSentDateKey.size() <= 16
+        && data.skippedDateKey is string && data.skippedDateKey.size() <= 16
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationLog(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'sentAt', 'dateKey', 'recipientEmail', 'subject',
+          'alertLevel', 'highThreatCount', 'phishing24hCount', 'peakSpamScore',
+          'triggerType', 'gmailMessageId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'sentAt', 'dateKey', 'recipientEmail', 'subject',
+          'alertLevel', 'highThreatCount', 'phishing24hCount', 'peakSpamScore',
+          'triggerType', 'gmailMessageId', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.sentAt is string && data.sentAt.size() >= 1 && data.sentAt.size() <= 64
+        && data.dateKey is string && data.dateKey.size() >= 1 && data.dateKey.size() <= 16
+        && data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 254
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240
+        && data.alertLevel in ['critical', 'high', 'elevated', 'nominal']
+        && data.highThreatCount is number && data.highThreatCount >= 0 && data.highThreatCount <= 10000
+        && data.phishing24hCount is number && data.phishing24hCount >= 0 && data.phishing24hCount <= 10000
+        && data.peakSpamScore is number && data.peakSpamScore >= 0 && data.peakSpamScore <= 100
+        && data.triggerType in ['scheduled_daily', 'manual_now']
+        && data.gmailMessageId is string && data.gmailMessageId.size() <= 128
+        && data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -178,6 +231,55 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['prediction', 'isManualOverride', 'flaggedAt', 'updatedAt']);
 
         allow delete: if isVerified() && isValidId(userId) && isValidId(analysisId) && isOwner(userId);
+      }
+
+      match /notificationSettings/{settingId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(settingId)
+          && isOwner(userId)
+          && isValidNotificationSettings(incoming())
+          && incoming().id == settingId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(settingId)
+          && isOwner(userId)
+          && isValidNotificationSettings(incoming())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'recipientEmail', 'dailyHourLocal', 'triggerMode',
+            'minSpamScoreThreshold', 'lastSentAt', 'lastSentDateKey',
+            'skippedDateKey', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+      }
+
+      match /notificationLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && isValidNotificationLog(incoming())
+          && incoming().id == logId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(logId) && isOwner(userId);
       }
     }
   }

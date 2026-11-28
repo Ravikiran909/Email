@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Shield, LogIn, Mail, BarChart3, Clock, AlertCircle } from 'lucide-react';
+import { Shield, Mail, BarChart3, Clock, AlertCircle, BellRing, X } from 'lucide-react';
 import { Navbar, ActiveTab } from './components/Navbar';
 import { EmailAnalyzer } from './components/EmailAnalyzer';
 import { UrlAnalyzer } from './components/UrlAnalyzer';
@@ -8,10 +8,21 @@ import { QrScanner } from './components/QrScanner';
 import { Dashboard } from './components/Dashboard';
 import { HistoryView } from './components/HistoryView';
 import { ThreatAlerts } from './components/ThreatAlerts';
+import { DigestSendConfirmModal } from './components/DigestSendConfirmModal';
 import { Toast, ToastNotification } from './components/Toast';
 import { evaluateThreatAlerts } from './services/threatMonitorService';
 import {
+  composeDailyDigestEmail,
+  createDefaultNotificationSettings,
+  evaluateDailyDigestTrigger,
+  GmailAuthError,
+  sendGmailDigestEmail,
+} from './services/dailyDigestService';
+import {
+  DailyDigestTriggerType,
+  DailyNotificationSettings,
   EmailAnalysisRequest,
+  NotificationLogEntry,
   PredictionResult,
 } from './types';
 import { analyzeEmail, runSpamAnalysis } from './services/spamAnalysisService';
@@ -19,9 +30,17 @@ import { SAMPLE_EMAILS } from './data/sampleEmails';
 import {
   auth,
   signInWithGoogle,
+  connectGmailForNotifications,
+  getGmailAccessToken,
+  clearGmailAccessToken,
   signOutUser,
+  formatAuthErrorMessage,
   ensureUserProfile,
   subscribeToUserAnalyses,
+  subscribeToNotificationSettings,
+  saveNotificationSettings,
+  subscribeToNotificationLogs,
+  saveNotificationLog,
   saveAnalysisToFirestore,
   updateAnalysisOverrideInFirestore,
   deleteAnalysisFromFirestore,
@@ -150,6 +169,23 @@ export default function App() {
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
 
+  // Recurring Daily Notification state
+  const [notificationSettings, setNotificationSettings] =
+    useState<DailyNotificationSettings | null>(null);
+  const [notificationLogs, setNotificationLogs] = useState<NotificationLogEntry[]>([]);
+  const [hasGmailToken, setHasGmailToken] = useState<boolean>(() =>
+    Boolean(getGmailAccessToken())
+  );
+  const [isConnectingGmail, setIsConnectingGmail] = useState(false);
+  const [isSendingDigest, setIsSendingDigest] = useState(false);
+  const [digestSendError, setDigestSendError] = useState<string | null>(null);
+  const [digestModalState, setDigestModalState] = useState<{
+    isOpen: boolean;
+    triggerType: DailyDigestTriggerType;
+  }>({ isOpen: false, triggerType: 'manual_now' });
+  const [scheduleTick, setScheduleTick] = useState<number>(() => Date.now());
+  const dueToastDateRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => {
@@ -157,6 +193,15 @@ export default function App() {
     }, 4500);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  // Recurring 60-second schedule evaluator while user is signed in
+  useEffect(() => {
+    if (!user) return;
+    const interval = window.setInterval(() => {
+      setScheduleTick(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [user]);
 
   const handleDownloadSuccess = (info: {
     format: 'CSV' | 'JSON' | 'PDF';
@@ -177,34 +222,110 @@ export default function App() {
     [history]
   );
 
+  const activeNotificationSettings = useMemo(() => {
+    if (notificationSettings) return notificationSettings;
+    if (!user) return null;
+    return createDefaultNotificationSettings(user.uid, user.email);
+  }, [notificationSettings, user]);
+
+  const digestEvaluation = useMemo(() => {
+    if (!activeNotificationSettings) return null;
+    return evaluateDailyDigestTrigger(
+      history,
+      activeNotificationSettings,
+      new Date(scheduleTick)
+    );
+  }, [history, activeNotificationSettings, scheduleTick]);
+
+  const composedDigestEmail = useMemo(() => {
+    if (!activeNotificationSettings || !digestEvaluation) return null;
+    return composeDailyDigestEmail({
+      recipientEmail: activeNotificationSettings.recipientEmail || user?.email || '',
+      userName: user?.displayName,
+      evaluation: digestEvaluation,
+      triggerType: digestModalState.triggerType,
+      now: new Date(scheduleTick),
+    });
+  }, [
+    activeNotificationSettings,
+    digestEvaluation,
+    digestModalState.triggerType,
+    scheduleTick,
+    user?.displayName,
+    user?.email,
+  ]);
+
+  // Notify once per calendar day when recurring schedule detects due high-threat summary
+  useEffect(() => {
+    if (
+      !user ||
+      !digestEvaluation ||
+      !digestEvaluation.isDueToday ||
+      historyLoading
+    ) {
+      return;
+    }
+    if (dueToastDateRef.current === digestEvaluation.todayDateKey) {
+      return;
+    }
+    dueToastDateRef.current = digestEvaluation.todayDateKey;
+    setToast({
+      id: `digest-due-${digestEvaluation.todayDateKey}`,
+      title: 'Daily Threat Digest Ready',
+      description: `High-threat spam activity detected (${digestEvaluation.highThreat24hCount} high-risk / ${digestEvaluation.summary.phishing24h.length} phishing). Review & send your daily summary email.`,
+    });
+  }, [user, digestEvaluation, historyLoading]);
+
   // Propagate async Firestore errors to React ErrorBoundary
   if (asyncError) {
     throw asyncError;
   }
 
-  // Firebase Auth listener + per-user Firestore real-time subscription
+  // Firebase Auth listener + per-user Firestore real-time subscriptions
   useEffect(() => {
     let unsubscribeHistory: (() => void) | null = null;
+    let unsubscribeNotifSettings: (() => void) | null = null;
+    let unsubscribeNotifLogs: (() => void) | null = null;
     let isMounted = true;
 
-    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+    const cleanupSubscriptions = () => {
       if (unsubscribeHistory) {
         unsubscribeHistory();
         unsubscribeHistory = null;
       }
+      if (unsubscribeNotifSettings) {
+        unsubscribeNotifSettings();
+        unsubscribeNotifSettings = null;
+      }
+      if (unsubscribeNotifLogs) {
+        unsubscribeNotifLogs();
+        unsubscribeNotifLogs = null;
+      }
+    };
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      cleanupSubscriptions();
 
       if (!isMounted) return;
 
       if (!firebaseUser) {
+        clearGmailAccessToken();
+        setHasGmailToken(false);
         setUser(null);
         setHistory([]);
+        setNotificationSettings(null);
+        setNotificationLogs([]);
         setCurrentResult(null);
+        setDigestModalState({ isOpen: false, triggerType: 'manual_now' });
+        setDigestSendError(null);
+        setIsSigningIn(false);
         setHistoryLoading(false);
         setAuthLoading(false);
         return;
       }
 
       setUser(firebaseUser);
+      setHasGmailToken(Boolean(getGmailAccessToken()));
       setAuthError(null);
       setAuthLoading(false);
       setHistoryLoading(true);
@@ -237,6 +358,29 @@ export default function App() {
             if (isMounted) setAsyncError(err);
           }
         );
+
+        unsubscribeNotifSettings = subscribeToNotificationSettings(
+          firebaseUser.uid,
+          firebaseUser.email,
+          (settings) => {
+            if (!isMounted) return;
+            setNotificationSettings(settings);
+          },
+          (err) => {
+            if (isMounted) setAsyncError(err);
+          }
+        );
+
+        unsubscribeNotifLogs = subscribeToNotificationLogs(
+          firebaseUser.uid,
+          (logs) => {
+            if (!isMounted) return;
+            setNotificationLogs(logs);
+          },
+          (err) => {
+            if (isMounted) setAsyncError(err);
+          }
+        );
       } catch (err) {
         if (isMounted) {
           setHistoryLoading(false);
@@ -248,22 +392,21 @@ export default function App() {
     return () => {
       isMounted = false;
       unsubscribeAuth();
-      if (unsubscribeHistory) {
-        unsubscribeHistory();
-      }
+      cleanupSubscriptions();
     };
   }, []);
 
   const handleSignIn = async () => {
+    if (isSigningIn) return;
     setAuthError(null);
     setIsSigningIn(true);
     try {
       await signInWithGoogle();
+      setHasGmailToken(Boolean(getGmailAccessToken()));
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Unable to complete Google sign-in.';
-      if (!message.includes('popup-closed-by-user')) {
-        setAuthError(message);
+      const friendly = formatAuthErrorMessage(err);
+      if (friendly) {
+        setAuthError(friendly);
       }
     } finally {
       setIsSigningIn(false);
@@ -274,12 +417,143 @@ export default function App() {
     setAuthError(null);
     try {
       await signOutUser();
+      setHasGmailToken(false);
       setPendingUrlForAnalyzer(null);
       setActiveTab('detector');
     } catch (err: unknown) {
       setAuthError(
-        err instanceof Error ? err.message : 'Failed to sign out. Please try again.'
+        formatAuthErrorMessage(err) || 'Failed to sign out. Please try again.'
       );
+    }
+  };
+
+  const handleConnectGmail = async () => {
+    if (isConnectingGmail) return;
+    setDigestSendError(null);
+    setIsConnectingGmail(true);
+    try {
+      await connectGmailForNotifications();
+      setHasGmailToken(Boolean(getGmailAccessToken()));
+      setToast({
+        id: `gmail-connected-${Date.now()}`,
+        title: 'Gmail Connected',
+        description: 'Daily high-threat email alerts are authorized for this session.',
+      });
+    } catch (err: unknown) {
+      const friendly = formatAuthErrorMessage(err);
+      if (friendly) {
+        setDigestSendError(friendly);
+      }
+    } finally {
+      setIsConnectingGmail(false);
+    }
+  };
+
+  const handleUpdateNotificationSettings = async (
+    nextSettings: DailyNotificationSettings
+  ) => {
+    if (!user) return;
+    try {
+      await saveNotificationSettings(user.uid, nextSettings);
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const handleOpenDigestSendModal = (triggerType: DailyDigestTriggerType) => {
+    setDigestSendError(null);
+    setScheduleTick(Date.now());
+    setDigestModalState({ isOpen: true, triggerType });
+  };
+
+  const handleSkipDigestToday = async () => {
+    if (!user || !activeNotificationSettings || !digestEvaluation) return;
+    await handleUpdateNotificationSettings({
+      ...activeNotificationSettings,
+      skippedDateKey: digestEvaluation.todayDateKey,
+    });
+    setDigestModalState((prev) => ({ ...prev, isOpen: false }));
+    setToast({
+      id: `digest-skipped-${Date.now()}`,
+      title: 'Daily Digest Skipped for Today',
+      description: 'You will not be prompted again until tomorrow if high-threat activity persists.',
+    });
+  };
+
+  const handleConfirmSendDigest = async () => {
+    if (
+      !user ||
+      !activeNotificationSettings ||
+      !digestEvaluation ||
+      !composedDigestEmail
+    ) {
+      return;
+    }
+
+    const token = getGmailAccessToken();
+    if (!token) {
+      setHasGmailToken(false);
+      setDigestSendError('Please connect your Gmail account before sending.');
+      return;
+    }
+
+    const recipient = (activeNotificationSettings.recipientEmail || user.email || '').trim();
+    if (!recipient) {
+      setDigestSendError('Please enter a valid recipient email address.');
+      return;
+    }
+
+    setDigestSendError(null);
+    setIsSendingDigest(true);
+    try {
+      const { messageId } = await sendGmailDigestEmail({
+        accessToken: token,
+        recipientEmail: recipient,
+        subject: composedDigestEmail.subject,
+        textBody: composedDigestEmail.textBody,
+        htmlBody: composedDigestEmail.htmlBody,
+      });
+
+      const sentAt = new Date().toISOString();
+      await saveNotificationLog(user.uid, {
+        sentAt,
+        dateKey: digestEvaluation.todayDateKey,
+        recipientEmail: recipient,
+        subject: composedDigestEmail.subject,
+        alertLevel: digestEvaluation.summary.alertLevel,
+        highThreatCount: composedDigestEmail.highThreatCount,
+        phishing24hCount: composedDigestEmail.phishing24hCount,
+        peakSpamScore: composedDigestEmail.peakSpamScore,
+        triggerType: digestModalState.triggerType,
+        gmailMessageId: messageId,
+      });
+
+      await saveNotificationSettings(user.uid, {
+        ...activeNotificationSettings,
+        recipientEmail: recipient,
+        lastSentAt: sentAt,
+        lastSentDateKey: digestEvaluation.todayDateKey,
+        skippedDateKey: '',
+      });
+
+      setDigestModalState((prev) => ({ ...prev, isOpen: false }));
+      setToast({
+        id: `digest-sent-${Date.now()}`,
+        title: 'Daily Threat Digest Sent',
+        description: `Sent high-threat summary to ${recipient}.`,
+      });
+    } catch (err: unknown) {
+      if (err instanceof GmailAuthError) {
+        clearGmailAccessToken();
+        setHasGmailToken(false);
+        setDigestSendError(err.message);
+      } else {
+        setDigestSendError(
+          err instanceof Error ? err.message : 'Failed to send summary email.'
+        );
+      }
+    } finally {
+      setIsSendingDigest(false);
     }
   };
 
@@ -391,6 +665,7 @@ export default function App() {
         setActiveTab={setActiveTab}
         user={user}
         authLoading={authLoading}
+        isSigningIn={isSigningIn}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
       />
@@ -442,16 +717,29 @@ export default function App() {
                     <Clock className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="font-semibold text-slate-900">Synced History & Export</div>
-                    <div>Your prediction records stay private to your account and export cleanly to CSV or JSON.</div>
+                    <div className="font-semibold text-slate-900">Synced History &amp; Export</div>
+                    <div>Your prediction records stay private to your account and export cleanly to CSV, JSON, or PDF.</div>
                   </div>
                 </div>
               </div>
 
               {authError && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{authError}</span>
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start justify-between gap-2"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed break-words">{authError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAuthError(null)}
+                    className="p-0.5 text-rose-500 hover:text-rose-700 rounded transition-colors shrink-0 cursor-pointer"
+                    aria-label="Dismiss sign-in error"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
@@ -459,7 +747,7 @@ export default function App() {
                 type="button"
                 onClick={handleSignIn}
                 disabled={isSigningIn}
-                className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold text-sm rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold text-sm rounded-xl shadow-sm transition-all flex items-center justify-center gap-2.5 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isSigningIn ? (
                   <>
@@ -468,7 +756,26 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    <LogIn className="w-4 h-4" />
+                    <span className="w-5 h-5 rounded-full bg-white flex items-center justify-center shrink-0">
+                      <svg className="w-3.5 h-3.5" viewBox="0 0 48 48" aria-hidden="true">
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                      </svg>
+                    </span>
                     <span>Sign in with Google</span>
                   </>
                 )}
@@ -482,6 +789,45 @@ export default function App() {
           </div>
         ) : (
           <>
+            {digestEvaluation?.isDueToday && activeNotificationSettings && (
+              <div className="mb-6 bg-indigo-50/90 border border-indigo-200 rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <BellRing className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900">
+                      Daily High-Threat Email Summary Ready
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {digestEvaluation.triggerReason} Ready to send to{' '}
+                      <span className="font-mono font-semibold text-slate-800">
+                        {activeNotificationSettings.recipientEmail || user.email}
+                      </span>
+                      .
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => void handleSkipDigestToday()}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Skip Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDigestSendModal('scheduled_daily')}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Review &amp; Send Email
+                  </button>
+                </div>
+              </div>
+            )}
+
             {activeTab !== 'dashboard' &&
               phishing24hCount >= 2 &&
               dismissedPhishingCount !== phishing24hCount && (
@@ -532,6 +878,14 @@ export default function App() {
                 onNavigateToDetector={() => setActiveTab('detector')}
                 onNavigateToHistory={() => setActiveTab('history')}
                 onDownloadSuccess={handleDownloadSuccess}
+                notificationSettings={activeNotificationSettings}
+                digestEvaluation={digestEvaluation}
+                notificationLogs={notificationLogs}
+                hasGmailToken={hasGmailToken}
+                isConnectingGmail={isConnectingGmail}
+                onUpdateNotificationSettings={handleUpdateNotificationSettings}
+                onConnectGmail={handleConnectGmail}
+                onOpenDigestSendModal={handleOpenDigestSendModal}
               />
             )}
 
@@ -568,6 +922,28 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {activeNotificationSettings && digestEvaluation && composedDigestEmail && (
+        <DigestSendConfirmModal
+          isOpen={digestModalState.isOpen}
+          onClose={() =>
+            setDigestModalState((prev) => ({ ...prev, isOpen: false }))
+          }
+          onConfirmSend={handleConfirmSendDigest}
+          onSkipToday={handleSkipDigestToday}
+          onConnectGmail={handleConnectGmail}
+          hasGmailToken={hasGmailToken}
+          isConnectingGmail={isConnectingGmail}
+          isSending={isSendingDigest}
+          sendError={digestSendError}
+          recipientEmail={
+            activeNotificationSettings.recipientEmail || user?.email || ''
+          }
+          triggerType={digestModalState.triggerType}
+          evaluation={digestEvaluation}
+          composedEmail={composedDigestEmail}
+        />
+      )}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>

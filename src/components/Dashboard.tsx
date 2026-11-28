@@ -35,9 +35,15 @@ import {
   Legend,
   ReferenceLine,
 } from 'recharts';
-import { PredictionResult } from '../types';
+import {
+  DailyNotificationSettings,
+  NotificationLogEntry,
+  PredictionResult,
+} from '../types';
 import { SpamOriginHeatmap } from './SpamOriginHeatmap';
 import { ThreatAlerts } from './ThreatAlerts';
+import { DailyDigestPanel } from './DailyDigestPanel';
+import { DailyDigestEvaluation } from '../services/dailyDigestService';
 import {
   COUNTRY_CATALOG,
   resolveSpamOriginCountry,
@@ -54,6 +60,14 @@ interface DashboardProps {
     filename: string;
     recordCount: number;
   }) => void;
+  notificationSettings?: DailyNotificationSettings | null;
+  digestEvaluation?: DailyDigestEvaluation | null;
+  notificationLogs?: NotificationLogEntry[];
+  hasGmailToken?: boolean;
+  isConnectingGmail?: boolean;
+  onUpdateNotificationSettings?: (next: DailyNotificationSettings) => Promise<void>;
+  onConnectGmail?: () => Promise<void>;
+  onOpenDigestSendModal?: (triggerType: 'scheduled_daily' | 'manual_now') => void;
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -111,6 +125,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onNavigateToDetector,
   onNavigateToHistory,
   onDownloadSuccess,
+  notificationSettings,
+  digestEvaluation,
+  notificationLogs = [],
+  hasGmailToken = false,
+  isConnectingGmail = false,
+  onUpdateNotificationSettings,
+  onConnectGmail,
+  onOpenDigestSendModal,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'ALL' | 'SPAM' | 'NOT_SPAM'>('ALL');
@@ -914,6 +936,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
         onSelectPrediction={onSelectPrediction}
         onNavigateToHistory={onNavigateToHistory}
       />
+
+      {/* Recurring Daily Threat Email Digest Settings & Audit */}
+      {notificationSettings &&
+        digestEvaluation &&
+        onUpdateNotificationSettings &&
+        onConnectGmail &&
+        onOpenDigestSendModal && (
+          <DailyDigestPanel
+            settings={notificationSettings}
+            evaluation={digestEvaluation}
+            logs={notificationLogs}
+            hasGmailToken={hasGmailToken}
+            isConnectingGmail={isConnectingGmail}
+            onUpdateSettings={onUpdateNotificationSettings}
+            onConnectGmail={onConnectGmail}
+            onOpenSendModal={onOpenDigestSendModal}
+          />
+        )}
 
       {/* Empty State when no records match or history is empty */}
       {totalAnalyzed === 0 ? (
