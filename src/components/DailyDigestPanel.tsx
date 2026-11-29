@@ -86,17 +86,17 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
   return (
     <section
       aria-label="Recurring Daily Email Notifications"
-      className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5"
     >
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
         <div className="flex items-start gap-3">
           <div
             className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
               !settings.enabled
-                ? 'bg-slate-200 text-slate-600'
+                ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                 : evaluation.isHighThreatDetected
-                ? 'bg-indigo-600 text-white'
+                ? 'bg-cyan-600 text-white'
                 : 'bg-emerald-600 text-white'
             }`}
           >
@@ -104,7 +104,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 Daily High-Threat Email Notifications
               </h2>
               <span className="text-xs text-slate-400" aria-hidden="true">
@@ -113,24 +113,24 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
               <span
                 className={`text-xs font-semibold ${
                   !settings.enabled
-                    ? 'text-slate-500'
+                    ? 'text-slate-500 dark:text-slate-400'
                     : evaluation.isDueToday
-                    ? 'text-rose-700'
+                    ? 'text-rose-700 dark:text-rose-400'
                     : evaluation.alreadySentToday
-                    ? 'text-emerald-700'
-                    : 'text-indigo-700'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-cyan-700 dark:text-cyan-400'
                 }`}
               >
                 {statusText}
               </span>
               {savedNotice && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                   <Check className="w-3 h-3" />
                   Saved
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Automatically checks once per day and prepares an email summary to your inbox whenever high-threat spam or phishing activity is detected.
             </p>
           </div>
@@ -142,13 +142,13 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
               type="button"
               onClick={onConnectGmail}
               disabled={isConnectingGmail}
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg shadow-2xs transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
-              <Mail className="w-3.5 h-3.5 text-rose-600" />
+              <Mail className="w-3.5 h-3.5 text-rose-500" />
               <span>{isConnectingGmail ? 'Connecting...' : 'Connect Gmail'}</span>
             </button>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-lg whitespace-nowrap">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Gmail Connected</span>
             </span>
@@ -159,7 +159,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
             onClick={() =>
               onOpenSendModal(evaluation.isDueToday ? 'scheduled_daily' : 'manual_now')
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-cyan-600 hover:bg-slate-800 dark:hover:bg-cyan-500 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Preview &amp; Send Summary</span>
@@ -170,9 +170,9 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
       {/* Controls Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* 1. Enable Toggle */}
-        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-2">
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex flex-col justify-between gap-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-800">
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
               Recurring Daily Digest
             </span>
             <button
@@ -182,7 +182,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
               disabled={isSaving}
               onClick={() => void persistUpdate({ enabled: !settings.enabled })}
               className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                settings.enabled ? 'bg-indigo-600' : 'bg-slate-300'
+                settings.enabled ? 'bg-cyan-600' : 'bg-slate-300 dark:bg-slate-700'
               }`}
             >
               <span
@@ -192,7 +192,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
               />
             </button>
           </div>
-          <p className="text-[11px] text-slate-500 leading-snug">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
             {settings.enabled
               ? 'Enabled: sends at most once per calendar day when high-threat thresholds trigger.'
               : 'Disabled: daily email summary prompts are paused.'}
@@ -200,10 +200,10 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
         </div>
 
         {/* 2. Recipient Email */}
-        <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-1.5">
           <label
             htmlFor="digest-recipient-email"
-            className="block text-xs font-bold text-slate-800"
+            className="block text-xs font-bold text-slate-800 dark:text-slate-200"
           >
             Recipient Email
           </label>
@@ -219,7 +219,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
               }
             }}
             placeholder="you@example.com"
-            className="w-full text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+            className="w-full text-xs px-2.5 py-1.5 border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500 font-mono"
           />
           <p className="text-[11px] text-slate-400">
             Destination inbox for daily threat digests.
@@ -227,12 +227,12 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
         </div>
 
         {/* 3. Daily Check Time */}
-        <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-1.5">
           <label
             htmlFor="digest-daily-hour"
-            className="flex items-center gap-1.5 text-xs font-bold text-slate-800"
+            className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200"
           >
-            <Clock className="w-3.5 h-3.5 text-indigo-600" />
+            <Clock className="w-3.5 h-3.5 text-cyan-500" />
             <span>Daily Check Window</span>
           </label>
           <select
@@ -242,7 +242,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
             onChange={(e) =>
               void persistUpdate({ dailyHourLocal: Number(e.target.value) })
             }
-            className="w-full text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full text-xs px-2.5 py-1.5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
           >
             {Array.from({ length: 24 }, (_, hour) => (
               <option key={hour} value={hour}>
@@ -256,12 +256,12 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
         </div>
 
         {/* 4. Trigger Sensitivity & Min Score */}
-        <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-1.5">
           <label
             htmlFor="digest-trigger-mode"
-            className="flex items-center gap-1.5 text-xs font-bold text-slate-800"
+            className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-rose-600" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-rose-500" />
             <span>High-Threat Condition</span>
           </label>
           <div className="flex items-center gap-2">
@@ -274,7 +274,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
                   triggerMode: e.target.value as NotificationTriggerMode,
                 })
               }
-              className="flex-1 min-w-0 text-xs px-2 py-1.5 border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="flex-1 min-w-0 text-xs px-2 py-1.5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
             >
               <option value="high_or_critical">High / Critical (Default)</option>
               <option value="critical_only">Critical Surges Only</option>
@@ -289,7 +289,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
                   minSpamScoreThreshold: Number(e.target.value),
                 })
               }
-              className="w-20 text-xs px-2 py-1.5 border border-slate-200 rounded-lg bg-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-20 text-xs px-2 py-1.5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500"
             >
               <option value={65}>≥65%</option>
               <option value={70}>≥70%</option>
@@ -306,42 +306,41 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
 
       {/* Live Daily Readiness & Delivery Audit */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
-        {/* Left: Live Evaluation Status */}
-        <div className="lg:col-span-6 p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2.5">
+        <div className="lg:col-span-6 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
               <ShieldAlert
                 className={`w-4 h-4 ${
-                  evaluation.isHighThreatDetected ? 'text-rose-600' : 'text-emerald-600'
+                  evaluation.isHighThreatDetected ? 'text-rose-500' : 'text-emerald-500'
                 }`}
               />
               <span>Today&apos;s Threat Digest Evaluation ({evaluation.todayDateKey})</span>
             </div>
-            <span className="font-mono tabular-nums text-[11px] text-slate-500">
+            <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
               Peak: {evaluation.peakHighThreatScore}%
             </span>
           </div>
 
-          <p className="text-xs text-slate-600 leading-relaxed">
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             {evaluation.triggerReason}
           </p>
 
-          <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-slate-500 tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
             <span>
               24h high-risk items:{' '}
-              <strong className="text-slate-800">{evaluation.highThreat24hCount}</strong>
+              <strong className="text-slate-800 dark:text-slate-200">{evaluation.highThreat24hCount}</strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
               24h phishing:{' '}
-              <strong className="text-rose-700">
+              <strong className="text-rose-700 dark:text-rose-400">
                 {evaluation.summary.phishing24h.length}
               </strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
               Daily status:{' '}
-              <strong className="text-slate-800">
+              <strong className="text-slate-800 dark:text-slate-200">
                 {evaluation.alreadySentToday
                   ? `Sent (${new Date(settings.lastSentAt).toLocaleTimeString([], {
                       hour: '2-digit',
@@ -359,11 +358,10 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
           </div>
         </div>
 
-        {/* Right: Recent Notification Dispatches */}
-        <div className="lg:col-span-6 p-4 rounded-xl border border-slate-200 bg-white space-y-2.5">
+        <div className="lg:col-span-6 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2.5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-              <History className="w-4 h-4 text-indigo-600" />
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+              <History className="w-4 h-4 text-cyan-500" />
               <span>Recent Sent Digest Emails</span>
             </div>
             <span className="text-[11px] text-slate-400 font-mono tabular-nums">
@@ -372,21 +370,21 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
           </div>
 
           {logs.length === 0 ? (
-            <p className="text-xs text-slate-500 py-2">
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
               No daily spam summary emails have been sent yet.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-32 overflow-y-auto">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto">
               {logs.slice(0, 5).map((log) => (
                 <div
                   key={log.id}
                   className="py-2 flex items-center justify-between gap-3 text-xs"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-slate-800 truncate">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                       {log.subject}
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       To {log.recipientEmail} ·{' '}
                       {new Date(log.sentAt).toLocaleString([], {
                         month: 'short',
@@ -396,7 +394,7 @@ export const DailyDigestPanel: React.FC<DailyDigestPanelProps> = ({
                       })}
                     </div>
                   </div>
-                  <span className="shrink-0 font-mono tabular-nums text-[11px] font-bold text-rose-700">
+                  <span className="shrink-0 font-mono tabular-nums text-[11px] font-bold text-rose-700 dark:text-rose-400">
                     {log.highThreatCount} risks · {log.peakSpamScore}%
                   </span>
                 </div>

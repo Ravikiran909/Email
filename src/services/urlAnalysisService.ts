@@ -1,4 +1,10 @@
-import { PredictionResult, RiskFactor, SpamPredictionLabel } from '../types';
+import {
+  ExplainableAiReport,
+  PredictionResult,
+  RiskFactor,
+  ScanClassification,
+  SpamPredictionLabel,
+} from '../types';
 import { runSpamAnalysis } from './spamAnalysisService';
 
 export interface UrlComponentBreakdown {
@@ -14,11 +20,14 @@ export interface UrlComponentBreakdown {
   hasAtSymbolTrick: boolean;
   isIpAddress: boolean;
   isPunycode: boolean;
+  hasHomographChars: boolean;
   isShortener: boolean;
+  isDynamicDns: boolean;
   hasDangerousScheme: boolean;
   missingScheme: boolean;
   subdomainCount: number;
   tld: string;
+  typosquatTarget: string | null;
 }
 
 export interface UrlAnalysisResult {
@@ -26,6 +35,7 @@ export interface UrlAnalysisResult {
   timestamp: string;
   verdict: 'SAFE' | 'SUSPICIOUS' | 'MALICIOUS';
   prediction: SpamPredictionLabel;
+  scanClassification: ScanClassification;
   category: string;
   categoryDescription: string;
   riskScore: number; // 0 to 100
@@ -33,6 +43,7 @@ export interface UrlAnalysisResult {
   thresholdApplied: number;
   explanation: string;
   detectedSignals: string[];
+  explainableAi: ExplainableAiReport;
   components: UrlComponentBreakdown;
   riskFactors: {
     domainSpoofingRisk: RiskFactor;
@@ -66,7 +77,14 @@ export const SAMPLE_URLS: SampleUrlPreset[] = [
     expectedVerdict: 'MALICIOUS',
   },
   {
-    id: 'url-short-3',
+    id: 'url-typo-3',
+    title: 'Typosquatted PayPal Domain (paypa1)',
+    category: 'Typosquatting',
+    url: 'https://secure-login.paypa1.com/account/update-payment?session=expired',
+    expectedVerdict: 'MALICIOUS',
+  },
+  {
+    id: 'url-short-4',
     title: 'Shortened Prize Claim Redirect',
     category: 'Shortener / Redirect',
     url: 'https://bit.ly/claim-5000-apple-gift-reward?promo=winner',
@@ -104,7 +122,23 @@ const URL_SHORTENERS = new Set([
   'cli.gs',
   'v.gd',
   'lnkd.in',
+  't.ly',
+  'short.io',
 ]);
+
+const DYNAMIC_DNS_PROVIDERS = [
+  'duckdns.org',
+  'no-ip.com',
+  'ddns.net',
+  'ngrok.io',
+  'ngrok-free.app',
+  'trycloudflare.com',
+  'serveo.net',
+  'hopto.org',
+  'zapto.org',
+  'pages.dev',
+  'workers.dev',
+];
 
 const SUSPICIOUS_TLDS = [
   '.xyz',
@@ -121,18 +155,29 @@ const SUSPICIOUS_TLDS = [
   '.pw',
   '.icu',
   '.rest',
+  '.cfd',
+  '.sbs',
+  '.loan',
+  '.vip',
   '.support-verify',
 ];
 
 const BRAND_TARGETS: Array<{ keyword: string; officialDomains: string[] }> = [
   { keyword: 'paypal', officialDomains: ['paypal.com'] },
   { keyword: 'apple', officialDomains: ['apple.com', 'icloud.com'] },
-  { keyword: 'microsoft', officialDomains: ['microsoft.com', 'live.com', 'office.com'] },
+  { keyword: 'microsoft', officialDomains: ['microsoft.com', 'live.com', 'office.com', 'azure.com'] },
   { keyword: 'google', officialDomains: ['google.com', 'gmail.com', 'googleapis.com'] },
   { keyword: 'amazon', officialDomains: ['amazon.com', 'amazon.co.uk', 'aws.amazon.com'] },
   { keyword: 'netflix', officialDomains: ['netflix.com'] },
-  { keyword: 'chase', officialDomains: ['chase.com'] },
+  { keyword: 'chase', officialDomains: ['chase.com', 'jpmorgan.com'] },
   { keyword: 'bankofamerica', officialDomains: ['bankofamerica.com'] },
+  { keyword: 'wellsfargo', officialDomains: ['wellsfargo.com'] },
+  { keyword: 'citibank', officialDomains: ['citibank.com', 'citi.com'] },
+  { keyword: 'stripe', officialDomains: ['stripe.com'] },
+  { keyword: 'zelle', officialDomains: ['zellepay.com'] },
+  { keyword: 'venmo', officialDomains: ['venmo.com'] },
+  { keyword: 'github', officialDomains: ['github.com', 'githubusercontent.com'] },
+  { keyword: 'linkedin', officialDomains: ['linkedin.com'] },
   { keyword: 'binance', officialDomains: ['binance.com'] },
   { keyword: 'coinbase', officialDomains: ['coinbase.com'] },
   { keyword: 'dropbox', officialDomains: ['dropbox.com'] },
@@ -166,7 +211,13 @@ const PHISHING_PATH_KEYWORDS = [
   'secure-portal',
   'webscr',
   'confirm',
+  'otp',
+  '2fa',
   'ssn',
+  'bank',
+  'kyc',
+  'passcode',
+  'reset-password',
 ];
 
 const REDIRECT_PARAM_NAMES = new Set([
@@ -182,6 +233,8 @@ const REDIRECT_PARAM_NAMES = new Set([
   'dest',
   'destination',
   'continue',
+  'u',
+  'r',
 ]);
 
 const EXECUTABLE_EXTENSIONS = [
@@ -195,6 +248,9 @@ const EXECUTABLE_EXTENSIONS = [
   '.iso',
   '.dmg',
   '.jar',
+  '.hta',
+  '.xlsm',
+  '.docm',
 ];
 
 function isIpHostname(hostname: string): boolean {
@@ -210,6 +266,107 @@ function hostMatchesOfficial(hostname: string, officialDomains: string[]): boole
   return officialDomains.some(
     (domain) => lower === domain || lower.endsWith(`.${domain}`)
   );
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const curr = new Array<number>(b.length + 1);
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) {
+      prev[j] = curr[j];
+    }
+  }
+  return prev[b.length];
+}
+
+function normalizeHomoglyphAscii(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/1/g, 'l')
+    .replace(/3/g, 'e')
+    .replace(/5/g, 's')
+    .replace(/rn/g, 'm')
+    .replace(/vv/g, 'w');
+}
+
+function detectTyposquatTarget(hostname: string): string | null {
+  if (!hostname) return null;
+  const labels = hostname.toLowerCase().split('.').filter(Boolean);
+  for (const brand of BRAND_TARGETS) {
+    if (hostMatchesOfficial(hostname, brand.officialDomains)) continue;
+    for (const label of labels) {
+      if (label.length < 4) continue;
+      const normalized = normalizeHomoglyphAscii(label);
+      if (normalized === brand.keyword && label !== brand.keyword) {
+        return brand.officialDomains[0];
+      }
+      if (
+        Math.abs(label.length - brand.keyword.length) <= 2 &&
+        brand.keyword.length >= 5
+      ) {
+        const dist = levenshteinDistance(label, brand.keyword);
+        if (dist === 1 || (dist === 2 && brand.keyword.length >= 7)) {
+          return brand.officialDomains[0];
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function detectMixedScriptHomograph(rawInput: string, hostname: string): boolean {
+  const hasNonAscii = /[^\x00-\x7F]/.test(rawInput);
+  const hasCyrillicOrGreek = /[\u0400-\u04FF\u0370-\u03FF]/.test(rawInput);
+  const hasZeroWidth = /[\u200B-\u200D\uFEFF]/.test(rawInput);
+  return hasNonAscii || hasCyrillicOrGreek || hasZeroWidth || hostname.includes('xn--');
+}
+
+export function extractAllUrlsFromText(text: string): string[] {
+  if (!text) return [];
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  const cleanTrailing = (raw: string) => raw.replace(/[.,;:!?"')\]>]+$/g, '');
+
+  const explicitMatches = text.match(/https?:\/\/[^\s"'<>()]+/gi) || [];
+  for (const m of explicitMatches) {
+    const cleaned = cleanTrailing(m);
+    if (cleaned && !seen.has(cleaned.toLowerCase())) {
+      seen.add(cleaned.toLowerCase());
+      results.push(cleaned);
+    }
+  }
+
+  const wwwMatches = text.match(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s"'<>()]*)?/gi) || [];
+  for (const m of wwwMatches) {
+    const cleaned = cleanTrailing(m);
+    const withScheme = `https://${cleaned}`;
+    if (!seen.has(withScheme.toLowerCase()) && !seen.has(`http://${cleaned}`.toLowerCase())) {
+      seen.add(withScheme.toLowerCase());
+      results.push(withScheme);
+    }
+  }
+
+  return results;
+}
+
+export function extractFirstUrlFromText(text: string): string | null {
+  const all = extractAllUrlsFromText(text);
+  if (all.length > 0) return all[0];
+  const domainMatch = text.match(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s"'<>]+/i);
+  if (domainMatch) return `https://${domainMatch[0]}`;
+  return null;
 }
 
 export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnalysisResult {
@@ -249,7 +406,12 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
     /^https?:\/\/[^/]*@/.test(candidateUrl);
   const ipHost = hostname ? isIpHostname(hostname) : false;
   const isPunycode = hostname.includes('xn--');
+  const hasHomographChars = detectMixedScriptHomograph(trimmed, hostname);
   const isShortener = hostname ? URL_SHORTENERS.has(hostname) : false;
+  const isDynamicDns = hostname
+    ? DYNAMIC_DNS_PROVIDERS.some((d) => hostname === d || hostname.endsWith(`.${d}`))
+    : false;
+  const typosquatTarget = detectTyposquatTarget(hostname);
 
   const hostParts = hostname ? hostname.split('.').filter(Boolean) : [];
   const subdomainCount = hostParts.length > 2 ? hostParts.length - 2 : 0;
@@ -268,11 +430,14 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
     hasAtSymbolTrick,
     isIpAddress: ipHost,
     isPunycode,
+    hasHomographChars,
     isShortener,
+    isDynamicDns,
     hasDangerousScheme,
     missingScheme,
     subdomainCount,
     tld,
+    typosquatTarget,
   };
 
   // 1. Domain & Spoofing Risk
@@ -285,20 +450,32 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
   }
   if (hasAtSymbolTrick) {
     domainItems.push('Embedded "@" credential/authority obfuscation');
-    domainScore += 45;
+    domainScore += 65;
   }
   if (ipHost) {
     domainItems.push(`Raw IP address host (${hostname}) instead of domain`);
-    domainScore += 45;
+    domainScore += 65;
   }
-  if (isPunycode) {
-    domainItems.push('Internationalized Punycode (xn--) homograph indicator');
-    domainScore += 40;
+  if (isPunycode || hasHomographChars) {
+    domainItems.push(
+      isPunycode
+        ? 'Internationalized Punycode (xn--) homograph indicator'
+        : 'Mixed-script / non-ASCII homograph lookalike characters detected'
+    );
+    domainScore += 62;
+  }
+  if (typosquatTarget) {
+    domainItems.push(`Typosquatting lookalike of official brand domain "${typosquatTarget}"`);
+    domainScore += 70;
+  }
+  if (isDynamicDns) {
+    domainItems.push(`Dynamic DNS / temporary tunnel host (${hostname})`);
+    domainScore += 48;
   }
   SUSPICIOUS_TLDS.forEach((badTld) => {
     if (hostname.endsWith(badTld) || hostname.includes(badTld)) {
-      domainItems.push(`High-abuse TLD detected (${badTld})`);
-      domainScore += 28;
+      domainItems.push(`High-abuse / newly abused TLD detected (${badTld})`);
+      domainScore += 32;
     }
   });
   BRAND_TARGETS.forEach(({ keyword, officialDomains }) => {
@@ -308,12 +485,12 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
       !hostMatchesOfficial(hostname, officialDomains)
     ) {
       domainItems.push(`Possible brand impersonation ("${keyword}") on unofficial host "${hostname}"`);
-      domainScore += 38;
+      domainScore += 44;
     }
   });
   if (!parsed) {
     domainItems.push('Malformed or unparseable URL syntax');
-    domainScore += 35;
+    domainScore += 40;
   }
   domainScore = Math.min(100, domainScore);
 
@@ -323,7 +500,7 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
 
   if (isShortener) {
     obfuscationItems.push(`URL shortener hides final destination (${hostname})`);
-    obfuscationScore += 42;
+    obfuscationScore += 55;
   }
   const suspiciousRedirects = queryParams.filter(
     (p) =>
@@ -350,16 +527,27 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
     obfuscationItems.push(`Multiple hyphens in hostname (${hostHyphens} hyphens)`);
     obfuscationScore += 22;
   }
+  const hostDigits = (hostname.match(/\d/g) || []).length;
+  if (!ipHost && hostDigits >= 5) {
+    obfuscationItems.push(`High numeric digit entropy in hostname (${hostDigits} digits)`);
+    obfuscationScore += 18;
+  }
+  if (/[^a-zA-Z0-9\-._~:/?#[\]@!$&'()*+,;=%]/.test(trimmed)) {
+    obfuscationItems.push('Unusual non-standard characters present in URL');
+    obfuscationScore += 22;
+  }
   obfuscationScore = Math.min(100, obfuscationScore);
 
   // 3. Phishing & Lure Keywords Risk
   const cueItems: string[] = [];
+  const matchedKeywords: string[] = [];
   let cueScore = 0;
   const inspectText = `${hostname}${pathname}${search}${hash}`.toLowerCase();
 
   PHISHING_PATH_KEYWORDS.forEach((kw) => {
     if (inspectText.includes(kw)) {
       cueItems.push(`Suspicious URL keyword: "${kw}"`);
+      matchedKeywords.push(kw);
     }
   });
   if (cueItems.length > 0) {
@@ -368,8 +556,8 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
   const lowerPath = pathname.toLowerCase();
   const matchedExt = EXECUTABLE_EXTENSIONS.find((ext) => lowerPath.endsWith(ext));
   if (matchedExt) {
-    cueItems.push(`Direct executable or archive download (${matchedExt})`);
-    cueScore = Math.min(100, cueScore + 45);
+    cueItems.push(`Direct executable or macro-enabled download (${matchedExt})`);
+    cueScore = Math.min(100, cueScore + 50);
   }
 
   // 4. Protocol & Structural Risk
@@ -406,7 +594,34 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
     cueScore * 0.25 +
     structureScore * 0.15;
 
-  const riskScore = Math.min(99, Math.max(1, Math.round(weighted)));
+  let calibratedScore = weighted;
+  const peakSignal = Math.max(domainScore, obfuscationScore, cueScore);
+  const elevatedBuckets = [
+    domainScore >= 30,
+    obfuscationScore >= 30,
+    cueScore >= 40,
+    structureScore >= 30,
+  ].filter(Boolean).length;
+
+  if (domainScore >= 55 || obfuscationScore >= 50 || cueScore >= 55) {
+    calibratedScore = Math.max(calibratedScore, Math.round(peakSignal * 0.85));
+  }
+  if (elevatedBuckets >= 3) {
+    calibratedScore = Math.max(calibratedScore, Math.round(weighted + 28));
+  }
+  if (
+    hasAtSymbolTrick ||
+    Boolean(typosquatTarget) ||
+    (ipHost && (cueScore >= 24 || protocol === 'http:')) ||
+    ((isPunycode || hasHomographChars) && cueScore >= 24)
+  ) {
+    calibratedScore = Math.max(
+      calibratedScore,
+      64 + Math.min(30, Math.round(cueScore * 0.25 + structureScore * 0.2))
+    );
+  }
+
+  const riskScore = Math.min(99, Math.max(1, Math.round(calibratedScore)));
   const thresholdPercent = Math.min(100, Math.max(0, Math.round(threshold * 100)));
   const isThreat = hasDangerousScheme || riskScore >= thresholdPercent;
   const prediction: SpamPredictionLabel = isThreat ? 'SPAM' : 'NOT_SPAM';
@@ -417,6 +632,15 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
       : isThreat
       ? 'SUSPICIOUS'
       : 'SAFE';
+
+  const scanClassification: ScanClassification =
+    verdict === 'MALICIOUS'
+      ? domainScore >= 35 || cueScore >= 35
+        ? 'Phishing'
+        : 'Malicious'
+      : verdict === 'SUSPICIOUS'
+      ? 'Suspicious'
+      : 'Safe';
 
   const distance = Math.abs(riskScore - thresholdPercent);
   const confidence = Math.min(96, Math.max(54, 58 + Math.round(distance * 0.85)));
@@ -437,6 +661,9 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
       category = 'Malicious URI';
       categoryDescription =
         'Uses an executable or inline URI scheme capable of triggering scripts or local actions.';
+    } else if (typosquatTarget) {
+      category = 'Typosquatting / Brand Spoof';
+      categoryDescription = `Impersonates "${typosquatTarget}" using lookalike characters or deceptive spelling.`;
     } else if (domainScore >= 35 || cueScore >= 35) {
       category = 'Phishing URL';
       categoryDescription =
@@ -457,11 +684,58 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
       ? `URL analysis marked ${hostname || 'this link'} as SAFE (${riskScore}% risk score). Uses clean structure with no credential spoofing or redirect obfuscation signals.`
       : `URL analysis flagged ${hostname || 'this link'} as ${verdict} (${riskScore}% risk score · ${category}). Key indicators: ${detectedSignals.slice(0, 2).join('; ') || 'suspicious URL structure'}.`;
 
+  const whySuspicious: string[] = [];
+  if (verdict === 'SAFE') {
+    whySuspicious.push(
+      'No brand typosquatting, homograph characters, URL shorteners, or credential-lure paths were observed.'
+    );
+  } else {
+    if (domainItems.length > 0) whySuspicious.push(domainItems[0]);
+    if (obfuscationItems.length > 0) whySuspicious.push(obfuscationItems[0]);
+    if (cueItems.length > 0) {
+      whySuspicious.push(
+        `Contains high-risk path/query terms commonly used in credential harvesting (${matchedKeywords.slice(0, 3).join(', ') || 'executable download'}).`
+      );
+    }
+    if (structureItems.length > 0) whySuspicious.push(structureItems[0]);
+  }
+
+  const explainableAi: ExplainableAiReport = {
+    headline:
+      verdict === 'SAFE'
+        ? `No active lexical or domain spoofing threats detected on ${hostname || 'this URL'}`
+        : `Flagged as ${verdict} (${riskScore}/100 risk) due to ${detectedSignals.length} structural & spoofing indicator${detectedSignals.length === 1 ? '' : 's'}`,
+    verdictSummary: explanation,
+    whySuspicious,
+    suspiciousKeywords: matchedKeywords.slice(0, 10),
+    urlPatterns: [...obfuscationItems, ...structureItems].slice(0, 8),
+    senderTrustIndicators:
+      protocol === 'https:'
+        ? ['Uses HTTPS encrypted transport']
+        : [`Uses ${protocol.replace(':', '').toUpperCase()} instead of HTTPS`],
+    domainRiskIndicators: domainItems.length > 0 ? domainItems : [`Domain "${hostname}" shows normal lexical structure`],
+    attachmentIndicators: matchedExt ? [`Direct file download extension detected: ${matchedExt}`] : [],
+    riskScoreExplanation: `Weighted composite: Domain & Spoofing (${domainScore}% × 0.35), Obfuscation & Redirects (${obfuscationScore}% × 0.25), Phishing Keywords (${cueScore}% × 0.25), and Protocol & Structure (${structureScore}% × 0.15) = ${riskScore}%.`,
+    confidenceExplanation: `${confidence}% certainty based on distance (${distance} pts) from the ${thresholdPercent}% threshold and multi-signal alignment.`,
+    safetyRecommendations:
+      verdict === 'SAFE'
+        ? [
+            'Even when local structure checks pass, verify the full domain in your browser address bar before entering passwords.',
+            'Use Live Threat Intelligence below to cross-check external blacklists when available.',
+          ]
+        : [
+            'Do not open this link or enter account passwords, banking details, or OTP codes.',
+            'Navigate directly to the official organization website by typing its known address manually.',
+            'Run the Live Threat Intelligence lookup to verify blacklist matches and inspect redirect hops.',
+          ],
+  };
+
   return {
     id: `url-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
     verdict,
     prediction,
+    scanClassification,
     category,
     categoryDescription,
     riskScore,
@@ -469,18 +743,19 @@ export function analyzeUrl(rawInput: string, threshold: number = 0.45): UrlAnaly
     thresholdApplied: threshold,
     explanation,
     detectedSignals,
+    explainableAi,
     components,
     riskFactors: {
       domainSpoofingRisk: {
         name: 'Domain & Spoofing Risk',
         score: domainScore,
-        description: 'Brand lookalikes, IP hosts, Punycode, @ tricks, and high-abuse TLDs.',
+        description: 'Brand lookalikes, typosquatting, IP hosts, Punycode/homographs, @ tricks, and high-abuse TLDs.',
         detectedItems: domainItems,
       },
       obfuscationRedirectRisk: {
         name: 'Obfuscation & Redirects',
         score: obfuscationScore,
-        description: 'URL shorteners, open-redirect params, percent-encoding, and excessive length.',
+        description: 'URL shorteners, open-redirect params, percent-encoding, unusual characters, and excessive length.',
         detectedItems: obfuscationItems,
       },
       phishingCueRisk: {
@@ -511,19 +786,10 @@ export interface ParsedQrResult {
   warningNote: string | null;
 }
 
-export function extractFirstUrlFromText(text: string): string | null {
-  const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i);
-  if (urlMatch) return urlMatch[0];
-  const domainMatch = text.match(/\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s"'<>]*/i);
-  if (domainMatch) return `https://${domainMatch[0]}`;
-  return null;
-}
-
 export function parseQrPayload(rawContent: string, threshold: number = 0.45): ParsedQrResult {
   const trimmed = rawContent.trim();
   const lower = trimmed.toLowerCase();
 
-  // 1. Direct URL or dangerous URI
   if (
     lower.startsWith('http://') ||
     lower.startsWith('https://') ||
@@ -551,7 +817,6 @@ export function parseQrPayload(rawContent: string, threshold: number = 0.45): Pa
     };
   }
 
-  // 2. Wi-Fi configuration QR
   if (lower.startsWith('wifi:')) {
     const ssidMatch = trimmed.match(/S:([^;]*)/i);
     const typeMatch = trimmed.match(/T:([^;]*)/i);
@@ -576,7 +841,6 @@ export function parseQrPayload(rawContent: string, threshold: number = 0.45): Pa
     };
   }
 
-  // 3. Email QR (mailto: or MATMSG:)
   if (lower.startsWith('mailto:') || lower.startsWith('matmsg:')) {
     let recipient = '';
     let subject = '';
@@ -618,7 +882,6 @@ export function parseQrPayload(rawContent: string, threshold: number = 0.45): Pa
     };
   }
 
-  // 4. Phone / SMS QR
   if (lower.startsWith('tel:') || lower.startsWith('smsto:') || lower.startsWith('sms:')) {
     const cleaned = trimmed.replace(/^(tel:|smsto:|sms:)/i, '');
     const [phone, smsBody] = cleaned.split(':');
@@ -647,7 +910,6 @@ export function parseQrPayload(rawContent: string, threshold: number = 0.45): Pa
     };
   }
 
-  // 5. vCard Contact
   if (trimmed.toUpperCase().startsWith('BEGIN:VCARD')) {
     const fn = trimmed.match(/FN:([^\r\n]+)/i)?.[1] || '';
     const org = trimmed.match(/ORG:([^\r\n]+)/i)?.[1] || '';
@@ -673,7 +935,6 @@ export function parseQrPayload(rawContent: string, threshold: number = 0.45): Pa
     };
   }
 
-  // 6. Plain Text (inspect for embedded URLs or spam text)
   const extractedUrl = extractFirstUrlFromText(trimmed);
   const urlAnalysis = extractedUrl ? analyzeUrl(extractedUrl, threshold) : null;
   const emailAnalysis = runSpamAnalysis(
@@ -703,8 +964,10 @@ export function urlAnalysisToPredictionResult(result: UrlAnalysisResult): Predic
     id: result.id,
     timestamp: result.timestamp,
     prediction: result.prediction,
+    scanClassification: result.scanClassification,
     category: result.category,
     categoryDescription: result.categoryDescription,
+    explainableAi: result.explainableAi,
     spamScore: result.riskScore,
     confidence: result.confidence,
     thresholdApplied: result.thresholdApplied,
@@ -775,6 +1038,7 @@ export function qrAnalysisToPredictionResult(parsed: ParsedQrResult): Prediction
     id: `qr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
     prediction: isWarning ? 'SPAM' : 'NOT_SPAM',
+    scanClassification: isWarning ? 'Suspicious' : 'Safe',
     category: isWarning ? 'Suspicious QR' : `QR (${parsed.payloadType})`,
     categoryDescription:
       parsed.warningNote || 'QR payload decoded with no embedded phishing URLs or threat triggers.',

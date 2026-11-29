@@ -179,23 +179,23 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
       {/* Header Row */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
         <div>
           <div className="flex items-center gap-2">
-            <Globe className="w-4 h-4 text-rose-600" />
-            <h2 className="text-base font-bold text-slate-900">
+            <Globe className="w-4 h-4 text-rose-500" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Spam Origin Geographic Heatmap
             </h2>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             D3 choropleth mapping inferred sender origin countries across{' '}
-            <span className="font-mono tabular-nums font-semibold text-slate-700">
+            <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
               {totalAttributedSpam}
             </span>{' '}
             detected spam messages in{' '}
-            <span className="font-mono tabular-nums font-semibold text-slate-700">
+            <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
               {uniqueCountriesCount}
             </span>{' '}
             {uniqueCountriesCount === 1 ? 'country' : 'countries'}.
@@ -207,22 +207,21 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
             <button
               type="button"
               onClick={() => onSelectCountryIso(null)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>{selectedSummary?.countryName || 'Country Filter'}</span>
             </button>
           )}
 
-          {/* Metric Toggle Control */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-lg">
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
             <button
               type="button"
               onClick={() => setMetricMode('volume')}
               className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 metricMode === 'volume'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               Spam Volume
@@ -232,8 +231,8 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
               onClick={() => setMetricMode('risk')}
               className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 metricMode === 'risk'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               Avg Risk Severity
@@ -242,11 +241,9 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
         </div>
       </div>
 
-      {/* Main Split: D3 Map Canvas (8 cols) + Top Origin Countries Breakdown (4 cols) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left: D3 Choropleth World Map */}
         <div className="xl:col-span-8 space-y-3">
-          <div className="relative w-full rounded-lg border border-slate-200 bg-slate-50/70 overflow-hidden">
+          <div className="relative w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 overflow-hidden">
             <svg
               viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
               className="w-full h-auto block select-none"
@@ -392,15 +389,15 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
 
         {/* Right: Origin Countries Breakdown & Selected Country Inspector */}
         <div className="xl:col-span-4 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <h3 className="text-sm font-bold text-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               Top Origin Countries
             </h3>
             {selectedCountryIso && (
               <button
                 type="button"
                 onClick={() => onSelectCountryIso(null)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Show all</span>
@@ -409,17 +406,17 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
           </div>
 
           {rankedCountries.length === 0 ? (
-            <div className="py-10 px-4 text-center border border-dashed border-slate-200 rounded-lg space-y-2">
+            <div className="py-10 px-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg space-y-2">
               <ShieldAlert className="w-6 h-6 text-slate-400 mx-auto" />
-              <div className="text-xs font-semibold text-slate-700">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 No Spam Origins Detected
               </div>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Analyze spam messages or widen the dashboard timeframe to map sender origin countries.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto pr-1">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[340px] overflow-y-auto pr-1">
               {rankedCountries.map((country, idx) => {
                 const isSelected = selectedCountryIso === country.isoNumeric;
                 const barWidth = Math.max(
@@ -440,8 +437,8 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
                     }
                     className={`w-full text-left py-2.5 px-2 rounded-lg transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-rose-50/80 ring-1 ring-rose-200'
-                        : 'hover:bg-slate-50'
+                        ? 'bg-rose-50/80 dark:bg-rose-950/50 ring-1 ring-rose-200 dark:ring-rose-800'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -449,14 +446,14 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
                         <span className="font-mono tabular-nums text-[11px] text-slate-400 w-4 shrink-0">
                           {idx + 1}.
                         </span>
-                        <span className="font-semibold text-slate-900 truncate">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {country.countryName}
                         </span>
                         <span className="font-mono text-[10px] text-slate-400 shrink-0">
                           {country.isoAlpha2}
                         </span>
                       </div>
-                      <div className="font-mono tabular-nums text-xs font-bold text-rose-700 shrink-0">
+                      <div className="font-mono tabular-nums text-xs font-bold text-rose-700 dark:text-rose-400 shrink-0">
                         {country.spamCount}{' '}
                         <span className="text-slate-400 font-normal">
                           ({country.sharePercent}%)
@@ -465,7 +462,7 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
                     </div>
 
                     <div className="mt-1.5 flex items-center justify-between gap-3">
-                      <div className="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="flex-1 h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                         <div
                           style={{
                             width: `${barWidth}%`,
@@ -474,12 +471,12 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
                           className="h-full rounded-full transition-all duration-200"
                         />
                       </div>
-                      <span className="font-mono tabular-nums text-[11px] text-slate-500 shrink-0">
+                      <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
                         {country.avgSpamScore}% avg
                       </span>
                     </div>
 
-                    <div className="mt-1 text-[11px] text-slate-500 truncate">
+                    <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {country.topCategory} · {country.methods[0]}
                     </div>
                   </button>
@@ -488,31 +485,30 @@ export const SpamOriginHeatmap: React.FC<SpamOriginHeatmapProps> = ({
             </div>
           )}
 
-          {/* Selected Country Senders Drill-Down */}
           {selectedSummary && (
-            <div className="pt-3 border-t border-slate-200 space-y-2">
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-900">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
                   {selectedSummary.countryName} Flagged Messages
                 </span>
-                <span className="font-mono tabular-nums text-slate-500">
+                <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {selectedSummary.records.length}
                 </span>
               </div>
-              <div className="divide-y divide-slate-100 max-h-36 overflow-y-auto">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-36 overflow-y-auto">
                 {selectedSummary.records.map((rec) => (
                   <button
                     key={rec.id}
                     type="button"
                     onClick={() => onSelectPrediction(rec)}
-                    className="w-full text-left py-1.5 hover:bg-slate-50 rounded px-1 transition-colors cursor-pointer"
+                    className="w-full text-left py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded px-1 transition-colors cursor-pointer"
                   >
-                    <div className="text-xs font-medium text-slate-800 truncate">
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
                       {rec.inputSnapshot.subject}
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 gap-2">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 gap-2">
                       <span className="truncate">{rec.inputSnapshot.sender}</span>
-                      <span className="font-mono tabular-nums text-rose-600 font-semibold shrink-0">
+                      <span className="font-mono tabular-nums text-rose-600 dark:text-rose-400 font-semibold shrink-0">
                         {rec.spamScore}%
                       </span>
                     </div>

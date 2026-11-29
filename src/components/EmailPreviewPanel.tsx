@@ -10,14 +10,21 @@ import {
   AtSign,
   AlignLeft,
   AlertTriangle,
+  Paperclip,
+  ArrowUpRight,
 } from 'lucide-react';
 import { PredictionResult } from '../types';
+import { analyzeEmailHeaders } from '../services/emailHeaderService';
+import { analyzeUrl, extractAllUrlsFromText } from '../services/urlAnalysisService';
+import { detectAttachmentThreats } from '../services/attachmentAnalysisService';
 
 interface EmailPreviewPanelProps {
   result: PredictionResult | null;
   draftSubject: string;
   draftSender: string;
   draftBody: string;
+  draftRawHeaders?: string;
+  onInspectUrl?: (url: string) => void;
 }
 
 const SUSPICIOUS_TLDS = ['.xyz', '.top', '.buzz', '.work', '.click', '.monster', '.support-verify'];
@@ -29,12 +36,6 @@ function escapeRegex(value: string): string {
 function extractSenderDomain(sender: string): string {
   const match = sender.match(/@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
   return match ? match[1].toLowerCase() : '';
-}
-
-function extractUrls(text: string): string[] {
-  const matches = text.match(/https?:\/\/[^\s<>"')]+/gi);
-  if (!matches) return [];
-  return Array.from(new Set(matches));
 }
 
 interface HighlightSegment {
@@ -93,6 +94,8 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
   draftSubject,
   draftSender,
   draftBody,
+  draftRawHeaders = '',
+  onInspectUrl,
 }) => {
   const [highlightSignals, setHighlightSignals] = useState(true);
   const [viewMode, setViewMode] = useState<'rendered' | 'structure'>('rendered');
@@ -101,15 +104,32 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
   const activeSubject = result ? result.inputSnapshot.subject : draftSubject.trim() || '(No Subject)';
   const activeSender = result ? result.inputSnapshot.sender : draftSender.trim() || '(Unspecified Sender)';
   const activeBody = result ? result.inputSnapshot.body : draftBody;
+  const activeRawHeaders = result
+    ? result.inputSnapshot.rawHeaders || ''
+    : draftRawHeaders;
 
   const hasUnsavedDraftChanges = Boolean(
     result &&
       (draftBody.trim().length > 0 ||
         draftSubject.trim().length > 0 ||
-        draftSender.trim().length > 0) &&
+        draftSender.trim().length > 0 ||
+        draftRawHeaders.trim().length > 0) &&
       (draftBody !== result.inputSnapshot.body ||
         (draftSubject || '(No Subject)') !== result.inputSnapshot.subject ||
-        (draftSender || '(Unspecified Sender)') !== result.inputSnapshot.sender)
+        (draftSender || '(Unspecified Sender)') !== result.inputSnapshot.sender ||
+        draftRawHeaders.trim() !== (result.inputSnapshot.rawHeaders || '').trim())
+  );
+
+  const parsedHeaderEval = useMemo(
+    () =>
+      result?.headerAnalysis ||
+      analyzeEmailHeaders({
+        sender: activeSender === '(Unspecified Sender)' ? '' : activeSender,
+        subject: activeSubject === '(No Subject)' ? '' : activeSubject,
+        body: activeBody,
+        rawHeaders: activeRawHeaders,
+      }),
+    [result, activeSender, activeSubject, activeBody, activeRawHeaders]
   );
 
   const detectedCues = useMemo(() => {
@@ -124,11 +144,41 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
 
   const senderDomain = useMemo(() => extractSenderDomain(activeSender), [activeSender]);
   const isSuspiciousSenderDomain = useMemo(
-    () => Boolean(senderDomain && SUSPICIOUS_TLDS.some((tld) => senderDomain.includes(tld))),
-    [senderDomain]
+    () =>
+      Boolean(
+        (senderDomain && SUSPICIOUS_TLDS.some((tld) => senderDomain.includes(tld))) ||
+          parsedHeaderEval.headerRiskScore >= 35
+      ),
+    [senderDomain, parsedHeaderEval.headerRiskScore]
   );
 
-  const bodyUrls = useMemo(() => extractUrls(activeBody), [activeBody]);
+  const extractedUrlScans = useMemo(() => {
+    if (result?.extractedUrlAnalyses && result.extractedUrlAnalyses.length > 0) {
+      return result.extractedUrlAnalyses;
+    }
+    const urls = extractAllUrlsFromText(`${activeSubject}\n${activeBody}`);
+    return urls.map((url) => {
+      const scan = analyzeUrl(url, 0.45);
+      return {
+        url,
+        normalizedUrl: scan.components.normalizedUrl,
+        hostname: scan.components.hostname,
+        riskScore: scan.riskScore,
+        verdict: scan.verdict,
+        category: scan.category,
+        topSignals: scan.detectedSignals.slice(0, 2),
+      };
+    });
+  }, [result, activeSubject, activeBody]);
+
+  const attachmentWarnings = useMemo(() => {
+    if (result?.attachmentWarnings) return result.attachmentWarnings;
+    return detectAttachmentThreats({
+      subject: activeSubject === '(No Subject)' ? '' : activeSubject,
+      body: activeBody,
+      rawHeaders: activeRawHeaders,
+    });
+  }, [result, activeSubject, activeBody, activeRawHeaders]);
 
   const subjectSegments = useMemo(
     () => tokenizeHighlightedText(activeSubject, detectedCues, highlightSignals),
@@ -156,9 +206,9 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
       capsRatioPercent,
       exclamationCount,
       dollarSignCount,
-      linkCount: bodyUrls.length,
+      linkCount: extractedUrlScans.length,
     };
-  }, [result, activeBody, bodyUrls.length]);
+  }, [result, activeBody, extractedUrlScans.length]);
 
   const subjectUppercaseRatio = useMemo(() => {
     const letters = activeSubject.replace(/[^a-zA-Z]/g, '');
@@ -167,36 +217,32 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
     return Math.round((upper / letters.length) * 100);
   }, [activeSubject]);
 
-  const hasContent = Boolean(result || draftBody.trim() || draftSubject.trim() || draftSender.trim());
+  const hasContent = Boolean(
+    result || draftBody.trim() || draftSubject.trim() || draftSender.trim() || draftRawHeaders.trim()
+  );
 
   return (
     <aside
       aria-label="Email Preview side-panel"
-      className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden flex flex-col"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden flex flex-col"
     >
       {/* Panel Top Bar */}
-      <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+      <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="p-1.5 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 shrink-0">
+          <div className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-900 text-indigo-600 dark:text-indigo-400 shrink-0">
             <Eye className="w-4 h-4" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold text-slate-900 truncate">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                 Email Preview
               </h2>
-              <span
-                className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
-                  isDraftMode
-                    ? 'bg-slate-100 text-slate-600 border-slate-200'
-                    : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                }`}
-              >
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                 {isDraftMode ? 'Draft' : 'Scanned'}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 truncate">
-              Header vs. Body structure inspected by scanner
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              Header, attachments &amp; extracted URLs
             </p>
           </div>
         </div>
@@ -210,8 +256,8 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
               aria-pressed={highlightSignals}
               className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
                 highlightSignals
-                  ? 'bg-amber-50 text-amber-800 border-amber-300'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
               title="Highlight scanned URLs and threat cues inside the rendered email"
             >
@@ -226,8 +272,8 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
               }
               className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
                 viewMode === 'structure'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  ? 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-900 dark:border-indigo-500'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
               title="Toggle between rendered email view and raw scanner input structure"
             >
@@ -240,46 +286,43 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
 
       {/* Unsaved draft notice */}
       {hasUnsavedDraftChanges && (
-        <div className="px-4 py-2 bg-amber-50/90 border-b border-amber-200 text-[11px] text-amber-900 flex items-center gap-1.5">
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-          <span>Showing last analyzed email. Click Analyze Email to preview your updated input.</span>
+        <div className="px-4 py-2 bg-amber-50/90 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+          <span>Showing last analyzed email. Click Analyze Email to inspect your updated input.</span>
         </div>
       )}
 
       {!hasContent ? (
-        /* Empty State */
         <div className="p-8 text-center flex-1 flex flex-col items-center justify-center">
-          <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mb-3">
+          <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mb-3">
             <Mail className="w-5 h-5" />
           </div>
-          <h3 className="text-sm font-bold text-slate-900">No Email Loaded Yet</h3>
-          <p className="text-xs text-slate-500 max-w-xs mt-1 leading-relaxed">
-            Select a sample or paste an email to inspect the parsed header fields and message body that the detector scans.
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">No Email Loaded Yet</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mt-1 leading-relaxed">
+            Select a sample or paste an email to inspect the parsed headers, attachments, and embedded URLs.
           </p>
         </div>
       ) : viewMode === 'rendered' ? (
-        /* Rendered Header vs. Body View */
-        <div className="divide-y divide-slate-200">
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
           {/* 1. HEADER SECTION */}
-          <section aria-label="Scanned email header" className="p-4 bg-slate-50/50 space-y-2.5">
+          <section aria-label="Scanned email header" className="p-4 bg-slate-50/50 dark:bg-slate-950/40 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
-                <AtSign className="w-3 h-3" />
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-400">
+                <AtSign className="w-3.5 h-3.5" />
                 Header Envelope
               </span>
-              <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                 Subject CAPS: {subjectUppercaseRatio}%
               </span>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
-              {/* From / Sender Row */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               <div className="px-3 py-2 flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 block">
                     From
                   </span>
-                  <span className="font-mono text-slate-800 break-all font-medium">
+                  <span className="font-mono text-slate-800 dark:text-slate-100 break-all font-medium">
                     {activeSender}
                   </span>
                 </div>
@@ -287,32 +330,31 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
                   <span
                     className={`shrink-0 mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                       isSuspiciousSenderDomain
-                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                        ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                     }`}
                     title={`Extracted sender domain: ${senderDomain}`}
                   >
                     {isSuspiciousSenderDomain ? (
                       <ShieldAlert className="w-2.5 h-2.5" />
                     ) : (
-                      <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
+                      <ShieldCheck className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />
                     )}
                     <span>{senderDomain}</span>
                   </span>
                 )}
               </div>
 
-              {/* Subject Row */}
               <div className="px-3 py-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-0.5">
+                <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 block mb-0.5">
                   Subject
                 </span>
-                <div className="font-semibold text-slate-900 leading-snug break-words">
+                <div className="font-semibold text-slate-900 dark:text-white leading-snug break-words">
                   {subjectSegments.map((seg, i) =>
                     seg.kind === 'cue' ? (
                       <mark
                         key={i}
-                        className="bg-amber-200/80 text-slate-900 px-0.5 rounded-xs font-bold"
+                        className="bg-amber-200/80 dark:bg-amber-500/30 text-slate-900 dark:text-amber-100 px-0.5 rounded-xs font-bold"
                         title="Flagged threat cue in header subject"
                       >
                         {seg.text}
@@ -320,7 +362,7 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
                     ) : seg.kind === 'url' ? (
                       <span
                         key={i}
-                        className="font-mono text-[11px] bg-rose-50 text-rose-700 border border-rose-200 px-1 rounded-xs break-all"
+                        className="font-mono text-[11px] bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-1 rounded-xs break-all"
                       >
                         {seg.text}
                       </span>
@@ -330,37 +372,75 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
                   )}
                 </div>
               </div>
+
+              {(parsedHeaderEval.hasRawHeaders || parsedHeaderEval.anomalies.length > 0) && (
+                <div className="px-3 py-2 space-y-1.5 bg-slate-50/70 dark:bg-slate-950/50 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-mono text-[10px]">
+                      {(['spf', 'dkim', 'dmarc'] as const).map((mech) => {
+                        const val = parsedHeaderEval[mech];
+                        const color =
+                          val === 'pass'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : val === 'fail'
+                            ? 'text-rose-700 dark:text-rose-400 font-bold'
+                            : val === 'softfail' || val === 'none'
+                            ? 'text-amber-700 dark:text-amber-400 font-bold'
+                            : 'text-slate-500 dark:text-slate-400';
+                        return (
+                          <span key={mech} className={color}>
+                            {mech.toUpperCase()}:{val}
+                          </span>
+                        );
+                      })}
+                    </div>
+                    <span className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
+                      {parsedHeaderEval.receivedCount} hop{parsedHeaderEval.receivedCount === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  {parsedHeaderEval.replyTo && (
+                    <div className="text-[10px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                      Reply-To: {parsedHeaderEval.replyTo}
+                    </div>
+                  )}
+                  {parsedHeaderEval.anomalies.length > 0 && (
+                    <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
+                      {parsedHeaderEval.anomalies.map((a) => a.title).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
 
           {/* 2. BODY SECTION */}
-          <section aria-label="Scanned email body" className="p-4 space-y-2.5">
+          <section aria-label="Scanned email body" className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
-                <AlignLeft className="w-3 h-3" />
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                <AlignLeft className="w-3.5 h-3.5" />
                 Body Payload
               </span>
-              <span className="text-[10px] font-mono text-slate-500 tabular-nums">
-                {bodyMetrics.wordCount}w · {bodyMetrics.charCount}c · {bodyMetrics.linkCount} URL
-                {bodyMetrics.linkCount === 1 ? '' : 's'}
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                {bodyMetrics.wordCount}w · {bodyMetrics.charCount}c · {extractedUrlScans.length} URL
+                {extractedUrlScans.length === 1 ? '' : 's'}
               </span>
             </div>
 
-            <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-3.5 text-xs text-slate-800 whitespace-pre-wrap leading-relaxed max-h-80 overflow-y-auto break-words selection:bg-indigo-100">
+            <div className="bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto break-words">
               {activeBody ? (
                 bodySegments.map((seg, i) =>
                   seg.kind === 'url' ? (
                     <span
                       key={i}
-                      className="inline font-mono text-[11px] bg-rose-50 text-rose-700 border border-rose-200 px-1 py-0.2 rounded break-all"
-                      title="Scanned URL (disabled for safety)"
+                      className="inline font-mono text-[11px] bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-1 rounded break-all"
+                      title="Extracted URL (disabled for safety)"
                     >
                       {seg.text}
                     </span>
                   ) : seg.kind === 'cue' ? (
                     <mark
                       key={i}
-                      className="bg-amber-200/80 text-slate-900 px-0.5 rounded-xs font-semibold"
+                      className="bg-amber-200/80 dark:bg-amber-500/30 text-slate-900 dark:text-amber-100 px-0.5 rounded-xs font-semibold"
                       title="Matched threat phrase"
                     >
                       {seg.text}
@@ -370,55 +450,98 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
                   )
                 )
               ) : (
-                <span className="italic text-slate-400">(Empty email body)</span>
+                <span className="italic text-slate-400 dark:text-slate-500">(Empty email body)</span>
               )}
             </div>
 
-            {/* Extracted Embedded URLs */}
-            {bodyUrls.length > 0 && (
-              <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+            {/* Attachment Warnings */}
+            {attachmentWarnings.length > 0 && (
+              <div className="border border-rose-200 dark:border-rose-900/80 bg-rose-50/60 dark:bg-rose-950/30 rounded-lg p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-rose-800 dark:text-rose-300">
                   <span className="inline-flex items-center gap-1.5">
-                    <Link2 className="w-3.5 h-3.5 text-indigo-600" />
-                    Extracted Body URLs ({bodyUrls.length})
+                    <Paperclip className="w-3.5 h-3.5" />
+                    Attachment Warnings ({attachmentWarnings.length})
                   </span>
-                  <span className="text-[10px] text-slate-400 font-normal">Non-clickable</span>
+                  <span className="font-mono text-[10px]">Do not open</span>
                 </div>
                 <div className="space-y-1">
-                  {bodyUrls.map((url) => {
-                    const isInsecureHttp = url.toLowerCase().startsWith('http://');
-                    const hasRiskyTld = SUSPICIOUS_TLDS.some((tld) =>
-                      url.toLowerCase().includes(tld)
-                    );
-                    return (
-                      <div
-                        key={url}
-                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-50 border border-slate-100 text-[11px]"
-                      >
-                        <span className="font-mono text-slate-700 truncate" title={url}>
-                          {url}
-                        </span>
+                  {attachmentWarnings.map((att) => (
+                    <div
+                      key={att.filename}
+                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/90 dark:bg-slate-900/90 border border-rose-200/70 dark:border-rose-900/70 text-[11px]"
+                    >
+                      <span className="font-mono text-slate-800 dark:text-slate-200 truncate" title={att.filename}>
+                        {att.filename}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-400 uppercase">
+                        {att.riskLevel} · {att.extension}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Extracted Embedded URLs with per-URL Risk Score */}
+            {extractedUrlScans.length > 0 && (
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5 bg-white dark:bg-slate-900/70">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    Extracted URLs ({extractedUrlScans.length})
+                  </span>
+                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">
+                    Auto-screened
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {extractedUrlScans.map((entry) => (
+                    <div
+                      key={entry.url}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-950/70 border border-slate-100 dark:border-slate-800 text-[11px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono text-slate-800 dark:text-slate-200 truncate" title={entry.url}>
+                          {entry.hostname || entry.url}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                          {entry.url}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`shrink-0 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
-                            isInsecureHttp || hasRiskyTld
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-emerald-100 text-emerald-700'
+                          className={`font-mono tabular-nums font-bold text-[10px] ${
+                            entry.verdict === 'MALICIOUS'
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : entry.verdict === 'SUSPICIOUS'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
                           }`}
                         >
-                          {isInsecureHttp ? 'HTTP' : 'HTTPS'}
+                          {entry.verdict} · {entry.riskScore}%
                         </span>
+                        {onInspectUrl && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectUrl(entry.url)}
+                            className="p-1 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 rounded cursor-pointer"
+                            title="Inspect URL in URL Scanner"
+                            aria-label={`Inspect ${entry.hostname}`}
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                    );
-                  })}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
           </section>
         </div>
       ) : (
-        /* Raw Scanner Input Structure View */
         <div className="p-4 space-y-3 text-xs">
-          <div className="bg-slate-900 text-slate-100 rounded-lg p-3 font-mono text-[11px] space-y-2.5 overflow-x-auto">
+          <div className="bg-slate-900 dark:bg-slate-950 text-slate-100 rounded-lg p-3 font-mono text-[11px] space-y-2.5 overflow-x-auto border border-slate-800">
             <div>
               <div className="text-indigo-300 font-bold mb-1">
                 [1] SCANNED HEADER FIELDS
@@ -434,7 +557,27 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
               <div className="text-slate-400">
                 <span className="text-slate-500">domain:  </span>
                 {senderDomain || '(none)'}{' '}
-                {isSuspiciousSenderDomain ? '[SUSPICIOUS_TLD]' : ''}
+                {isSuspiciousSenderDomain ? '[SUSPICIOUS_DOMAIN]' : ''}
+              </div>
+              <div className="text-slate-300">
+                <span className="text-slate-500">auth:    </span>
+                SPF={parsedHeaderEval.spf} · DKIM={parsedHeaderEval.dkim} · DMARC={parsedHeaderEval.dmarc}
+              </div>
+              {parsedHeaderEval.replyToDomain && (
+                <div className="text-slate-300">
+                  <span className="text-slate-500">reply_to:</span>
+                  {parsedHeaderEval.replyToDomain}
+                </div>
+              )}
+              {parsedHeaderEval.returnPathDomain && (
+                <div className="text-slate-300">
+                  <span className="text-slate-500">ret_path:</span>
+                  {parsedHeaderEval.returnPathDomain}
+                </div>
+              )}
+              <div className="text-slate-400">
+                <span className="text-slate-500">hops/ip: </span>
+                {parsedHeaderEval.receivedCount} ({parsedHeaderEval.originatingIps.join(', ') || 'none'}) · risk {parsedHeaderEval.headerRiskScore}%
               </div>
             </div>
 
@@ -446,8 +589,8 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
                 <span>words: {bodyMetrics.wordCount}</span>
                 <span>chars: {bodyMetrics.charCount}</span>
                 <span>caps_ratio: {bodyMetrics.capsRatioPercent}%</span>
-                <span>links: {bodyMetrics.linkCount}</span>
-                <span>exclamations: {bodyMetrics.exclamationCount}</span>
+                <span>links: {extractedUrlScans.length}</span>
+                <span>attachments: {attachmentWarnings.length}</span>
                 <span>currency_$: {bodyMetrics.dollarSignCount}</span>
               </div>
               <div className="bg-slate-950/70 border border-slate-800 rounded p-2 text-slate-300 whitespace-pre-wrap max-h-56 overflow-y-auto break-words">
@@ -460,9 +603,9 @@ export const EmailPreviewPanel: React.FC<EmailPreviewPanelProps> = ({
 
       {/* Transparency Footer */}
       {hasContent && (
-        <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono tabular-nums">
-            Signals highlighted: {highlightSignals ? detectedCues.length + bodyUrls.length : 0}
+            Signals: {highlightSignals ? detectedCues.length + extractedUrlScans.length + attachmentWarnings.length : 0}
           </span>
           <span className="font-mono tabular-nums">
             CAPS {bodyMetrics.capsRatioPercent}% · ! ×{bodyMetrics.exclamationCount} · $ ×

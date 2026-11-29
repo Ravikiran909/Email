@@ -135,7 +135,7 @@
         },
         "inputSnapshot": {
           "type": "object",
-          "description": "Sanitized email subject, sender, body, and snippet."
+          "description": "Sanitized email subject, sender, body, snippet, and optional rawHeaders."
         },
         "createdAt": {
           "type": "string",
@@ -250,6 +250,83 @@
         "skippedDateKey",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "ThreatReport": {
+      "title": "ThreatReport",
+      "description": "User-submitted suspicious email/URL threat report with automated validation score and moderation status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "reportType": {
+          "type": "string",
+          "enum": ["spam_email", "phishing_email", "malicious_url", "suspicious_website"]
+        },
+        "targetValue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "subjectOrTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_review", "verified_threat", "dismissed_false_positive"]
+        },
+        "autoValidationScore": {
+          "type": "number"
+        },
+        "autoValidationNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "reportType",
+        "targetValue",
+        "subjectOrTitle",
+        "description",
+        "status",
+        "autoValidationScore",
+        "autoValidationNotes",
+        "createdAt",
+        "reviewedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
       ]
     },
     "NotificationLog": {
@@ -368,6 +445,12 @@
         "$ref": "#/entities/NotificationLog"
       },
       "description": "Per-user immutable log of sent daily spam risk digest emails."
+    },
+    "/users/{userId}/threatReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/ThreatReport"
+      },
+      "description": "Per-user threat submissions with automated heuristic pre-validation and moderation state."
     }
   }
 }

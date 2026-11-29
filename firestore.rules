@@ -82,11 +82,12 @@ service cloud.firestore {
     function isValidInputSnapshot(snap) {
       return snap is map
         && snap.keys().hasAll(['subject', 'sender', 'body', 'snippet'])
-        && snap.keys().hasOnly(['subject', 'sender', 'body', 'snippet'])
+        && snap.keys().hasOnly(['subject', 'sender', 'body', 'snippet', 'rawHeaders'])
         && snap.subject is string && snap.subject.size() >= 1 && snap.subject.size() <= 300
         && snap.sender is string && snap.sender.size() >= 1 && snap.sender.size() <= 300
         && snap.body is string && snap.body.size() >= 1 && snap.body.size() <= 20000
-        && snap.snippet is string && snap.snippet.size() <= 200;
+        && snap.snippet is string && snap.snippet.size() <= 200
+        && (!('rawHeaders' in snap) || (snap.rawHeaders is string && snap.rawHeaders.size() <= 8000));
     }
 
     function isValidEmailAnalysis(data) {
@@ -176,6 +177,33 @@ service cloud.firestore {
         && data.triggerType in ['scheduled_daily', 'manual_now']
         && data.gmailMessageId is string && data.gmailMessageId.size() <= 128
         && data.createdAt is timestamp;
+    }
+
+    function isValidThreatReport(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'reportType', 'targetValue', 'subjectOrTitle',
+          'description', 'status', 'autoValidationScore', 'autoValidationNotes',
+          'createdAt', 'reviewedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'reportType', 'targetValue', 'subjectOrTitle',
+          'description', 'status', 'autoValidationScore', 'autoValidationNotes',
+          'createdAt', 'reviewedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.reportType in ['spam_email', 'phishing_email', 'malicious_url', 'suspicious_website']
+        && data.targetValue is string && data.targetValue.size() >= 1 && data.targetValue.size() <= 2000
+        && data.subjectOrTitle is string && data.subjectOrTitle.size() >= 1 && data.subjectOrTitle.size() <= 200
+        && data.description is string && data.description.size() <= 2000
+        && data.status in ['pending_review', 'verified_threat', 'dismissed_false_positive']
+        && data.autoValidationScore is number && data.autoValidationScore >= 0 && data.autoValidationScore <= 100
+        && data.autoValidationNotes is string && data.autoValidationNotes.size() <= 500
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.reviewedAt is string && data.reviewedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -280,6 +308,39 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isVerified() && isValidId(userId) && isValidId(logId) && isOwner(userId);
+      }
+
+      match /threatReports/{reportId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(reportId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(reportId)
+          && isOwner(userId)
+          && isValidThreatReport(incoming())
+          && incoming().id == reportId
+          && incoming().userId == userId
+          && incoming().status == 'pending_review'
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(reportId)
+          && isOwner(userId)
+          && isValidThreatReport(incoming())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().reportType == existing().reportType
+          && incoming().targetValue == existing().targetValue
+          && incoming().subjectOrTitle == existing().subjectOrTitle
+          && incoming().createdAt == existing().createdAt
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedAt', 'serverUpdatedAt']);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(reportId) && isOwner(userId);
       }
     }
   }

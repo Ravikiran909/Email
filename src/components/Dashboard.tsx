@@ -7,6 +7,7 @@ import {
   Trash2,
   Search,
   Mail,
+  Link2,
   ChevronRight,
   TrendingUp,
   Download,
@@ -20,6 +21,7 @@ import {
   X,
   Plus,
   AtSign,
+  Radar,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -43,7 +45,9 @@ import {
 import { SpamOriginHeatmap } from './SpamOriginHeatmap';
 import { ThreatAlerts } from './ThreatAlerts';
 import { DailyDigestPanel } from './DailyDigestPanel';
+import { ThreatIntelligencePanel } from './ThreatIntelligencePanel';
 import { DailyDigestEvaluation } from '../services/dailyDigestService';
+import { rehydratePredictionInsights } from '../services/spamAnalysisService';
 import {
   COUNTRY_CATALOG,
   resolveSpamOriginCountry,
@@ -54,7 +58,9 @@ interface DashboardProps {
   onClearHistory: () => void;
   onSelectPrediction: (prediction: PredictionResult) => void;
   onNavigateToDetector: () => void;
+  onNavigateToUrlScanner?: () => void;
   onNavigateToHistory?: () => void;
+  onInspectUrl?: (url: string) => void;
   onDownloadSuccess?: (info: {
     format: 'CSV' | 'JSON' | 'PDF';
     filename: string;
@@ -72,20 +78,47 @@ interface DashboardProps {
 
 const CATEGORY_COLORS: Record<string, string> = {
   Phishing: '#e11d48',
+  'Fake Bank & Payment': '#e11d48',
+  'OTP Scam': '#f97316',
+  'Lottery & Prize': '#f59e0b',
+  'Job Scam': '#d97706',
+  Impersonation: '#ef4444',
   Scam: '#f97316',
   'Financial Scam': '#f97316',
-  Promotional: '#7c3aed',
-  Marketing: '#7c3aed',
-  'Marketing Spam': '#7c3aed',
+  Promotional: '#8b5cf6',
+  Marketing: '#8b5cf6',
+  'Marketing Spam': '#8b5cf6',
   Urgent: '#dc2626',
   'Urgent Threat': '#dc2626',
   Social: '#0284c7',
   'General Spam': '#f43f5e',
+  'Phishing URL': '#e11d48',
+  'Typosquatting / Brand Spoof': '#e11d48',
+  'Malicious URI': '#dc2626',
+  'Suspicious Redirect': '#f59e0b',
+  'Safe Link': '#10b981',
   Transactional: '#2563eb',
   'Work & Collaboration': '#059669',
   'Workplace & Team': '#059669',
+  'Legitimate Correspondence': '#10b981',
   Legitimate: '#10b981',
 };
+
+function getRecordScanType(item: PredictionResult): 'URL' | 'QR' | 'EMAIL' {
+  const sub = item.inputSnapshot?.subject || '';
+  if (
+    item.id.startsWith('url-') ||
+    item.id.startsWith('bulk-url-') ||
+    sub.startsWith('URL Scan:') ||
+    sub.startsWith('Bulk URL:')
+  ) {
+    return 'URL';
+  }
+  if (item.id.startsWith('qr-') || sub.startsWith('QR Scan')) {
+    return 'QR';
+  }
+  return 'EMAIL';
+}
 
 function extractSenderDomainFromRecord(item: PredictionResult): string | null {
   const sender = (item.inputSnapshot?.sender || '').trim();
@@ -123,7 +156,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onClearHistory,
   onSelectPrediction,
   onNavigateToDetector,
+  onNavigateToUrlScanner,
   onNavigateToHistory,
+  onInspectUrl,
   onDownloadSuccess,
   notificationSettings,
   digestEvaluation,
@@ -144,7 +179,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [csvDownloaded, setCsvDownloaded] = useState(false);
   const [jsonDownloaded, setJsonDownloaded] = useState(false);
 
-  // Scoped dataset based on timeframe filter
   const scopedHistory = useMemo(() => {
     const nowMs = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
@@ -161,7 +195,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
   }, [history, timeframe]);
 
-  // Core KPI Stats
+  const enrichedScoped = useMemo(() => {
+    return scopedHistory.map((item) => ({
+      raw: item,
+      hydrated: rehydratePredictionInsights(item),
+      scanType: getRecordScanType(item),
+    }));
+  }, [scopedHistory]);
+
+  // Core KPI Stats & 8 Platform Cards (strictly derived from real DB records)
   const totalAnalyzed = scopedHistory.length;
   const spamItems = useMemo(
     () => scopedHistory.filter((item) => item.prediction === 'SPAM'),
@@ -175,9 +217,63 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const spamCount = spamItems.length;
   const legitCount = legitItems.length;
   const overrideCount = scopedHistory.filter((item) => item.isManualOverride).length;
-
   const spamRate = totalAnalyzed > 0 ? Math.round((spamCount / totalAnalyzed) * 100) : 0;
   const legitRate = totalAnalyzed > 0 ? Math.round((legitCount / totalAnalyzed) * 100) : 0;
+
+  const socKpis = useMemo(() => {
+    let totalUrlsScanned = 0;
+    let totalEmailsScanned = 0;
+    let spamEmailsDetected = 0;
+    let phishingEmailsDetected = 0;
+    let maliciousUrlsDetected = 0;
+    let safeScans = 0;
+    let suspiciousScans = 0;
+
+    for (const { raw, hydrated, scanType } of enrichedScoped) {
+      const cls = hydrated.scanClassification || (raw.prediction === 'SPAM' ? 'Spam' : 'Safe');
+
+      if (scanType === 'URL') {
+        totalUrlsScanned++;
+        if (cls === 'Malicious' || cls === 'Phishing' || raw.spamScore >= 60) {
+          maliciousUrlsDetected++;
+        } else if (cls === 'Suspicious') {
+          suspiciousScans++;
+        } else {
+          safeScans++;
+        }
+      } else if (scanType === 'EMAIL') {
+        totalEmailsScanned++;
+        if (cls === 'Phishing') {
+          phishingEmailsDetected++;
+        } else if (cls === 'Spam' || cls === 'Scam' || cls === 'Malicious') {
+          spamEmailsDetected++;
+        } else if (cls === 'Suspicious') {
+          suspiciousScans++;
+        } else {
+          safeScans++;
+        }
+        // Also include embedded extracted URLs scanned inside emails if desired? Keep primary URL scan count distinct & clear
+      } else {
+        if (raw.prediction === 'NOT_SPAM') safeScans++;
+        else if (cls === 'Suspicious') suspiciousScans++;
+      }
+    }
+
+    const totalThreatCount = scopedHistory.filter((r) => r.prediction === 'SPAM').length;
+    const threatDetectionPct =
+      totalAnalyzed > 0 ? Math.round((totalThreatCount / totalAnalyzed) * 100) : 0;
+
+    return {
+      totalUrlsScanned,
+      totalEmailsScanned,
+      spamEmailsDetected,
+      phishingEmailsDetected,
+      maliciousUrlsDetected,
+      safeScans,
+      suspiciousScans,
+      threatDetectionPct,
+    };
+  }, [enrichedScoped, scopedHistory, totalAnalyzed]);
 
   const avgSpamScore =
     totalAnalyzed > 0
@@ -188,7 +284,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       ? Math.round(scopedHistory.reduce((acc, curr) => acc + curr.confidence, 0) / totalAnalyzed)
       : 0;
 
-  // Sender Domain Frequency Stats for Key Insights
+  // Sender Domain Frequency Stats
   const senderDomainInsights = useMemo(() => {
     const domainMap = new Map<
       string,
@@ -216,14 +312,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         });
       } else {
         existing.count += 1;
-        if (item.prediction === 'SPAM') {
-          existing.spamCount += 1;
-        } else {
-          existing.legitCount += 1;
-        }
-        if (ts > existing.latestTimestampMs) {
-          existing.latestTimestampMs = ts;
-        }
+        if (item.prediction === 'SPAM') existing.spamCount += 1;
+        else existing.legitCount += 1;
+        if (ts > existing.latestTimestampMs) existing.latestTimestampMs = ts;
       }
     });
 
@@ -249,7 +340,118 @@ export const Dashboard: React.FC<DashboardProps> = ({
     };
   }, [scopedHistory, totalAnalyzed]);
 
-  // 30-Day Trend Data for Recharts (Spam vs. Ham Detection Volume)
+  // 4 Required Platform Charts Data (strictly derived from real DB records)
+  const dailyActivityGraphData = useMemo(() => {
+    const map = new Map<string, { day: string; emails: number; urls: number; threats: number }>();
+    const now = new Date();
+    const list: Array<{ key: string; day: string; emails: number; urls: number; threats: number }> = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      const row = {
+        key,
+        day: d.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+        emails: 0,
+        urls: 0,
+        threats: 0,
+      };
+      map.set(key, row);
+      list.push(row);
+    }
+
+    enrichedScoped.forEach(({ raw, scanType }) => {
+      const d = new Date(raw.timestamp);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      const row = map.get(key);
+      if (!row) return;
+      if (scanType === 'URL') row.urls += 1;
+      else row.emails += 1;
+      if (raw.prediction === 'SPAM') row.threats += 1;
+    });
+    return list;
+  }, [enrichedScoped]);
+
+  const weeklyThreatGraphData = useMemo(() => {
+    const map = new Map<string, { week: string; phishing: number; spamScam: number; maliciousUrls: number }>();
+    const ordered = [...enrichedScoped].sort(
+      (a, b) => new Date(a.raw.timestamp).getTime() - new Date(b.raw.timestamp).getTime()
+    );
+    ordered.forEach(({ raw, hydrated, scanType }) => {
+      if (raw.prediction !== 'SPAM') return;
+      const d = new Date(raw.timestamp);
+      const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
+      const label = `Wk ${start.getMonth() + 1}/${start.getDate()}`;
+      const entry = map.get(label) || {
+        week: label,
+        phishing: 0,
+        spamScam: 0,
+        maliciousUrls: 0,
+      };
+      const cls = hydrated.scanClassification || 'Spam';
+      if (scanType === 'URL') entry.maliciousUrls += 1;
+      else if (cls === 'Phishing') entry.phishing += 1;
+      else entry.spamScam += 1;
+      map.set(label, entry);
+    });
+    return Array.from(map.values()).slice(-8);
+  }, [enrichedScoped]);
+
+  const emailThreatDistData = useMemo(() => {
+    const counts: Record<string, number> = {
+      Safe: 0,
+      Phishing: 0,
+      Spam: 0,
+      Scam: 0,
+      Suspicious: 0,
+      Promotional: 0,
+    };
+    enrichedScoped
+      .filter((r) => r.scanType === 'EMAIL')
+      .forEach(({ raw, hydrated }) => {
+        const cls = hydrated.scanClassification || (raw.prediction === 'SPAM' ? 'Spam' : 'Safe');
+        if (cls === 'Malicious') counts.Phishing += 1;
+        else if (counts[cls] !== undefined) counts[cls] += 1;
+        else counts.Spam += 1;
+      });
+    return [
+      { label: 'Safe', count: counts.Safe, color: '#10b981' },
+      { label: 'Phishing', count: counts.Phishing, color: '#f43f5e' },
+      { label: 'Spam', count: counts.Spam, color: '#f97316' },
+      { label: 'Scam', count: counts.Scam, color: '#f59e0b' },
+      { label: 'Suspicious', count: counts.Suspicious, color: '#fb923c' },
+      { label: 'Promo', count: counts.Promotional, color: '#8b5cf6' },
+    ];
+  }, [enrichedScoped]);
+
+  const urlRiskDistData = useMemo(() => {
+    let safe = 0;
+    let suspicious = 0;
+    let malicious = 0;
+    enrichedScoped
+      .filter((r) => r.scanType === 'URL')
+      .forEach(({ raw, hydrated }) => {
+        const cls = hydrated.scanClassification;
+        if (cls === 'Malicious' || cls === 'Phishing' || raw.spamScore >= 60) {
+          malicious += 1;
+        } else if (cls === 'Suspicious' || raw.prediction === 'SPAM') {
+          suspicious += 1;
+        } else {
+          safe += 1;
+        }
+      });
+    return [
+      { tier: 'Safe (0–44%)', count: safe, color: '#10b981' },
+      { tier: 'Suspicious (45–59%)', count: suspicious, color: '#f59e0b' },
+      { tier: 'Malicious (60–100%)', count: malicious, color: '#f43f5e' },
+    ];
+  }, [enrichedScoped]);
+
+  // 30-Day Trend Data
   const thirtyDaysData = useMemo(() => {
     const daysMap = new Map<
       string,
@@ -300,7 +502,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         ham: 0,
         total: 0,
       };
-
       daysMap.set(dateKey, dayObj);
       result.push(dayObj);
     }
@@ -313,11 +514,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
       const key = `${year}-${month}-${day}`;
       const dayObj = daysMap.get(key);
       if (dayObj) {
-        if (record.prediction === 'SPAM') {
-          dayObj.spam += 1;
-        } else {
-          dayObj.ham += 1;
-        }
+        if (record.prediction === 'SPAM') dayObj.spam += 1;
+        else dayObj.ham += 1;
         dayObj.total += 1;
       }
     });
@@ -339,7 +537,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     [thirtyDaysData]
   );
 
-  // Chronological trend data for Recharts (Per-event progression)
+  // Chronological trend data
   const trendData = useMemo(() => {
     const chronological = [...scopedHistory].sort(
       (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
@@ -350,11 +548,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
     return chronological.map((item, idx) => {
       const isSpam = item.prediction === 'SPAM';
-      if (isSpam) {
-        cumSpam += 1;
-      } else {
-        cumLegit += 1;
-      }
+      if (isSpam) cumSpam += 1;
+      else cumLegit += 1;
 
       const d = new Date(item.timestamp);
       const timeLabel = d.toLocaleTimeString([], {
@@ -401,7 +596,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         count: entry.count,
         avgRisk: Math.round(entry.totalScore / entry.count),
         share: totalAnalyzed > 0 ? Math.round((entry.count / totalAnalyzed) * 100) : 0,
-        color: CATEGORY_COLORS[entry.category] || '#4f46e5',
+        color: CATEGORY_COLORS[entry.category] || '#06b6d4',
       }))
       .sort((a, b) => b.count - a.count);
   }, [scopedHistory, totalAnalyzed]);
@@ -529,7 +724,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
   }, [scopedHistory, filterType, selectedCategory, selectedCountryIso, searchTerm]);
 
-  // Export history to CSV (Blob-based)
   const handleDownloadCSV = () => {
     if (scopedHistory.length === 0) return;
 
@@ -601,13 +795,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setTimeout(() => setCsvDownloaded(false), 2500);
   };
 
-  // Export history to JSON (Blob-based)
   const handleDownloadJSON = () => {
     if (scopedHistory.length === 0) return;
 
     const payload = {
       exportedAt: new Date().toISOString(),
-      appName: 'Email Spam Detection Using Machine Learning',
+      appName: 'CyberShield Threat Detection Platform',
       totalRecords: scopedHistory.length,
       spamCount,
       legitimateCount: legitCount,
@@ -638,27 +831,27 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Analysis Dashboard Header & Scope Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 pb-5">
+      {/* Scope & Quick Action Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Analysis Dashboard
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Corpus telemetry, category distribution, geographic spam origins, and 30-day detection trends.
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Security Operations Dashboard
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Real-time telemetry computed strictly from your verified Firestore scan records ({totalAnalyzed} total).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Timeframe Segmented Control */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-lg">
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
             <button
               type="button"
               onClick={() => setTimeframe('all')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 timeframe === 'all'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               All Time
@@ -666,10 +859,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <button
               type="button"
               onClick={() => setTimeframe('30d')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 timeframe === '30d'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               30 Days
@@ -677,25 +870,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <button
               type="button"
               onClick={() => setTimeframe('7d')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 timeframe === '7d'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               7 Days
             </button>
           </div>
 
-          {/* Primary Analyze CTA */}
           <button
             type="button"
             onClick={onNavigateToDetector}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-900 dark:bg-cyan-600 hover:bg-slate-800 dark:hover:bg-cyan-500 text-white rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Analyze Email</span>
           </button>
+
+          {onNavigateToUrlScanner && (
+            <button
+              type="button"
+              onClick={onNavigateToUrlScanner}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5 text-cyan-500" />
+              <span>Scan URL</span>
+            </button>
+          )}
 
           {history.length > 0 && (
             <>
@@ -703,43 +906,44 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 type="button"
                 onClick={handleDownloadCSV}
                 disabled={scopedHistory.length === 0}
-                className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors shadow-2xs whitespace-nowrap disabled:opacity-50 ${
+                className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer ${
                   csvDownloaded
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                    : 'bg-white text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 border-slate-200'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700'
                 }`}
-                title="Export scoped analysis dataset to CSV"
               >
                 {csvDownloaded ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Exported</span>
                   </>
                 ) : (
                   <>
-                    <Download className="w-3.5 h-3.5 text-blue-600" />
+                    <Download className="w-3.5 h-3.5 text-cyan-500" />
                     <span>Export CSV</span>
                   </>
                 )}
               </button>
 
               {showClearConfirm ? (
-                <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 px-2.5 py-1.5 rounded-lg text-xs">
-                  <span className="text-red-700 font-medium">Clear {history.length}?</span>
+                <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-2.5 py-1.5 rounded-lg text-xs">
+                  <span className="text-rose-700 dark:text-rose-300 font-medium">
+                    Clear {history.length}?
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
                       onClearHistory();
                       setShowClearConfirm(false);
                     }}
-                    className="px-2 py-0.5 bg-red-600 text-white rounded hover:bg-red-700 font-medium"
+                    className="px-2 py-0.5 bg-rose-600 text-white rounded hover:bg-rose-500 font-medium cursor-pointer"
                   >
                     Yes
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowClearConfirm(false)}
-                    className="px-2 py-0.5 bg-white border border-slate-200 text-slate-600 rounded hover:bg-slate-100"
+                    className="px-2 py-0.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer"
                   >
                     No
                   </button>
@@ -748,7 +952,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowClearConfirm(true)}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-red-600 hover:bg-red-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Clear</span>
@@ -759,185 +963,176 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* Key Insights Section */}
-      <section aria-label="Key Insights" className="space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-900">Key Insights</h2>
-          <span className="text-xs text-slate-500">
-            Summary across{' '}
-            {timeframe === 'all'
-              ? 'all recorded history'
-              : timeframe === '30d'
-              ? 'the last 30 days'
-              : 'the last 7 days'}
-          </span>
+      {/* 8 Cybersecurity Platform KPI Cards */}
+      <section aria-label="Cybersecurity KPI Metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* 1. Total URLs Scanned */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Total URLs Scanned</span>
+            <Link2 className="w-4 h-4 text-cyan-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+            {socKpis.totalUrlsScanned}
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            {socKpis.maliciousUrlsDetected} malicious flagged
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Insight 1: Total Number of Items Analyzed */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-2">
-              <span>Total Items Analyzed</span>
-              <BarChart3 className="w-4 h-4 text-blue-600" />
-            </div>
-            <div className="text-3xl font-extrabold text-slate-900 font-mono tabular-nums">
-              {totalAnalyzed}
-            </div>
-            <div className="mt-2 text-xs text-slate-500 flex flex-wrap items-center gap-1.5 tabular-nums">
-              <span>{spamCount} spam</span>
-              <span aria-hidden="true">·</span>
-              <span>{legitCount} legitimate</span>
-              <span aria-hidden="true">·</span>
-              <span>{senderDomainInsights.uniqueDomainCount} domains</span>
-            </div>
+        {/* 2. Total Emails Scanned */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Total Emails Scanned</span>
+            <Mail className="w-4 h-4 text-blue-500" />
           </div>
-
-          {/* Insight 2: Percentage of Spam Detected */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-2">
-              <span>Spam Detected Rate</span>
-              <Percent className="w-4 h-4 text-rose-600" />
-            </div>
-            <div className="text-3xl font-extrabold text-rose-600 font-mono tabular-nums">
-              {spamRate}%
-            </div>
-            <div className="mt-2.5 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-              <div
-                style={{ width: `${spamRate}%` }}
-                className="h-full bg-rose-500 rounded-full transition-all duration-300"
-              />
-            </div>
-            <div className="mt-2 text-xs text-slate-500 tabular-nums">
-              {spamCount} of {totalAnalyzed} analyzed {totalAnalyzed === 1 ? 'item' : 'items'} flagged as spam
-            </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+            {socKpis.totalEmailsScanned}
           </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            {senderDomainInsights.uniqueDomainCount} sender domains
+          </div>
+        </div>
 
-          {/* Insight 3: Most Frequent Sender Domain */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-2">
-                <span>Most Frequent Sender Domain</span>
-                <AtSign className="w-4 h-4 text-indigo-600" />
-              </div>
-              {senderDomainInsights.topDomain ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSearchTerm(senderDomainInsights.topDomain?.domain || '')
-                  }
-                  className="text-left w-full group cursor-pointer focus:outline-none"
-                  title="Filter Analyzed Emails Log by this domain"
-                >
-                  <div className="text-lg sm:text-xl font-bold text-slate-900 group-hover:text-indigo-700 transition-colors font-mono truncate">
-                    {senderDomainInsights.topDomain.domain}
-                  </div>
-                </button>
-              ) : (
-                <div className="text-lg font-semibold text-slate-400">
-                  No sender domains yet
-                </div>
-              )}
-            </div>
+        {/* 3. Spam Emails Detected */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Spam Emails Detected</span>
+            <AlertTriangle className="w-4 h-4 text-amber-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+            {socKpis.spamEmailsDetected}
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Spam, lottery, job & scam lures
+          </div>
+        </div>
 
-            <div className="mt-2 text-xs text-slate-500 flex flex-wrap items-center gap-1.5 tabular-nums">
-              {senderDomainInsights.topDomain ? (
-                <>
-                  <span className="font-semibold text-slate-700">
-                    {senderDomainInsights.topDomain.count}{' '}
-                    {senderDomainInsights.topDomain.count === 1 ? 'email' : 'emails'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{senderDomainInsights.topDomain.sharePercent}% of total</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-rose-600 font-medium">
-                    {senderDomainInsights.topDomain.spamCount} spam
-                  </span>
-                </>
-              ) : (
-                <span>Analyze an email to identify top sender domains</span>
-              )}
-            </div>
+        {/* 4. Phishing Emails Detected */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Phishing Emails Detected</span>
+            <ShieldAlert className="w-4 h-4 text-rose-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+            {socKpis.phishingEmailsDetected}
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Credential, bank, OTP & BEC spoof
+          </div>
+        </div>
+
+        {/* 5. Malicious URLs Detected */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Malicious URLs Detected</span>
+            <Radar className="w-4 h-4 text-rose-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+            {socKpis.maliciousUrlsDetected}
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Typosquatting, IP hosts & phishing
+          </div>
+        </div>
+
+        {/* 6. Safe Scans */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Safe Scans</span>
+            <ShieldCheck className="w-4 h-4 text-emerald-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+            {socKpis.safeScans}
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            {legitRate}% verified legitimate
+          </div>
+        </div>
+
+        {/* 7. Suspicious Scans */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Suspicious Scans</span>
+            <Flag className="w-4 h-4 text-orange-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-orange-600 dark:text-orange-400 font-mono tabular-nums">
+            {socKpis.suspiciousScans}
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Borderline or obfuscated signals
+          </div>
+        </div>
+
+        {/* 8. Threat Detection Percentage */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span>Threat Detection %</span>
+            <Percent className="w-4 h-4 text-cyan-500" />
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-cyan-600 dark:text-cyan-400 font-mono tabular-nums">
+            {socKpis.threatDetectionPct}%
+          </div>
+          <div className="mt-2 w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+            <div
+              style={{ width: `${socKpis.threatDetectionPct}%` }}
+              className="h-full bg-cyan-500 rounded-full transition-all duration-300"
+            />
           </div>
         </div>
       </section>
 
-      {/* KPI Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Analyzed */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-            <span>Total Analyzed</span>
-            <BarChart3 className="w-4 h-4 text-blue-600" />
+      {/* Secondary Insights Bar */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Total Corpus Analyzed</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+              {totalAnalyzed} records
+            </div>
           </div>
-          <div className="text-3xl font-extrabold text-slate-900 font-mono tabular-nums">
-            {totalAnalyzed}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 tabular-nums">
-            <span>{categoryBreakdown.length} active categories</span>
-            <span>·</span>
-            <span>{timeframe === 'all' ? 'All time' : timeframe === '30d' ? 'Last 30 days' : 'Last 7 days'}</span>
-          </div>
+          <BarChart3 className="w-5 h-5 text-cyan-500 shrink-0" />
         </div>
 
-        {/* Spam Count */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-            <span>Identified Spam</span>
-            <ShieldAlert className="w-4 h-4 text-rose-600" />
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Avg Risk & Confidence</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+              {avgSpamScore}% <span className="text-xs font-normal text-slate-400">risk · {avgConfidence}% conf{overrideCount > 0 ? ` · ${overrideCount} flagged` : ''}</span>
+            </div>
           </div>
-          <div className="text-3xl font-extrabold text-rose-600 font-mono tabular-nums">
-            {spamCount}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1">
-            <span className="font-semibold text-rose-600 tabular-nums">{spamRate}%</span>
-            <span>of analyzed email corpus</span>
-          </div>
+          <Activity className="w-5 h-5 text-indigo-500 shrink-0" />
         </div>
 
-        {/* Legitimate Messages */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-            <span>Legitimate Messages (Ham)</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-3xl font-extrabold text-emerald-600 font-mono tabular-nums">
-            {legitCount}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1">
-            <span className="font-semibold text-emerald-600 tabular-nums">{legitRate}%</span>
-            <span>passed safe inspection</span>
-          </div>
-        </div>
-
-        {/* Average Risk & Overrides */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-            <span>Avg Estimated Risk</span>
-            <Percent className="w-4 h-4 text-indigo-600" />
-          </div>
-          <div className="text-3xl font-extrabold text-indigo-700 font-mono tabular-nums">
-            {avgSpamScore}%
-          </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 tabular-nums">
-            <span>{avgConfidence}% avg confidence</span>
-            {overrideCount > 0 && (
-              <>
-                <span>·</span>
-                <span className="text-amber-700 font-medium">{overrideCount} flagged</span>
-              </>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Most Frequent Sender Domain</div>
+            {senderDomainInsights.topDomain ? (
+              <button
+                type="button"
+                onClick={() => setSearchTerm(senderDomainInsights.topDomain?.domain || '')}
+                className="text-left font-mono text-sm font-bold text-slate-900 dark:text-slate-100 hover:text-cyan-500 truncate block w-full mt-0.5 cursor-pointer"
+              >
+                {senderDomainInsights.topDomain.domain}{' '}
+                <span className="text-xs font-normal text-slate-400">
+                  ({senderDomainInsights.topDomain.count} · {senderDomainInsights.topDomain.spamCount} threat)
+                </span>
+              </button>
+            ) : (
+              <div className="text-sm text-slate-400 mt-0.5">No domains yet</div>
             )}
           </div>
+          <AtSign className="w-5 h-5 text-cyan-500 shrink-0" />
         </div>
       </div>
 
-      {/* Threat Alerts Monitor (24h Phishing Surge & High-Risk Patterns) */}
+      {/* Threat Alerts Monitor (Latest High-Risk Alerts) */}
       <ThreatAlerts
         history={history}
         onSelectPrediction={onSelectPrediction}
         onNavigateToHistory={onNavigateToHistory}
       />
 
-      {/* Recurring Daily Threat Email Digest Settings & Audit */}
+      {/* Recurring Daily Threat Email Digest */}
       {notificationSettings &&
         digestEvaluation &&
         onUpdateNotificationSettings &&
@@ -955,27 +1150,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
           />
         )}
 
-      {/* Empty State when no records match or history is empty */}
+      {/* Global Real-Time Threat Intelligence Feeds */}
+      <ThreatIntelligencePanel onInspectUrl={onInspectUrl} />
+
+      {/* Empty State or Full Visualizations */}
       {totalAnalyzed === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
-          <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 mx-auto flex items-center justify-center mb-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center">
+          <div className="w-12 h-12 rounded-xl bg-cyan-50 dark:bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 mx-auto flex items-center justify-center mb-3">
             <Mail className="w-6 h-6" />
           </div>
-          <h3 className="text-base font-semibold text-slate-900">
+          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             {history.length === 0
-              ? 'No Analyzed Emails Yet'
-              : 'No Emails Match Selected Timeframe'}
+              ? 'No Analyzed Emails or URLs Yet'
+              : 'No Scans Match Selected Timeframe'}
           </h3>
-          <p className="text-sm text-slate-500 max-w-md mx-auto mt-1 mb-5">
+          <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1 mb-5">
             {history.length === 0
-              ? 'Submit your first email or test with preloaded sample emails to populate charts, category metrics, and structural telemetry.'
-              : 'Reset the timeframe filter above, or analyze a new email message.'}
+              ? 'Submit an email, URL, QR code, or bulk file to populate all real-time cybersecurity charts and threat metrics.'
+              : 'Reset the timeframe filter above, or analyze a new message or link.'}
           </p>
           {history.length === 0 ? (
             <button
               type="button"
               onClick={onNavigateToDetector}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 dark:bg-cyan-600 text-white rounded-lg text-sm font-medium hover:bg-slate-800 dark:hover:bg-cyan-500 transition-colors cursor-pointer"
             >
               Go to Email Analyzer
               <ChevronRight className="w-4 h-4" />
@@ -983,10 +1181,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => {
-                setTimeframe('all');
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium hover:bg-slate-800 transition-colors"
+              onClick={() => setTimeframe('all')}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 dark:bg-cyan-600 text-white rounded-lg text-sm font-medium cursor-pointer"
             >
               Reset Dashboard Filters
             </button>
@@ -994,38 +1190,178 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       ) : (
         <>
-          {/* Trend Line Chart Section (Recharts) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
+          {/* 4 Requested Platform Visualizations */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* 1. Daily Scanning Activity Graph */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Daily Scanning Activity (14 Days)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Email scans vs URL scans vs total flagged threats per day
+                </p>
+              </div>
+              <div className="w-full h-60">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dailyActivityGraphData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="day" tick={{ fontSize: 10, fill: '#94a3b8' }} interval={1} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                    <Bar dataKey="emails" name="Emails" fill="#3b82f6" radius={[3, 3, 0, 0]} />
+                    <Bar dataKey="urls" name="URLs" fill="#06b6d4" radius={[3, 3, 0, 0]} />
+                    <Bar dataKey="threats" name="Threats" fill="#f43f5e" radius={[3, 3, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* 2. Weekly Threat Detection Graph */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Weekly Threat Detection Breakdown
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Weekly phishing, spam/scam, and malicious URL incidents
+                </p>
+              </div>
+              <div className="w-full h-60">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={weeklyThreatGraphData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                    <Bar dataKey="phishing" name="Phishing" stackId="w" fill="#f43f5e" />
+                    <Bar dataKey="spamScam" name="Spam / Scam" stackId="w" fill="#f59e0b" />
+                    <Bar dataKey="maliciousUrls" name="Malicious URLs" stackId="w" fill="#06b6d4" radius={[3, 3, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* 3. Email Threat Distribution Chart */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Email Threat Distribution
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Safe, Phishing, Spam, Scam, Suspicious & Promotional email counts
+                </p>
+              </div>
+              <div className="w-full h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={emailThreatDistData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
+                      }}
+                    />
+                    <Bar dataKey="count" name="Emails" radius={[4, 4, 0, 0]} barSize={28}>
+                      {emailThreatDistData.map((entry) => (
+                        <Cell key={entry.label} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* 4. URL Risk Distribution Chart */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  URL Risk Distribution
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Scanned URLs segmented by Safe, Suspicious, and Malicious risk bands
+                </p>
+              </div>
+              <div className="w-full h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={urlRiskDistData} layout="vertical" margin={{ left: 20, right: 20 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} horizontal={false} />
+                    <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis type="category" dataKey="tier" width={135} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
+                      }}
+                    />
+                    <Bar dataKey="count" name="URLs" radius={[0, 4, 4, 0]} barSize={24}>
+                      {urlRiskDistData.map((entry) => (
+                        <Cell key={entry.tier} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+
+          {/* 30-Day Trend Line Chart Section (Preserved) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
               <div>
                 <div className="flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-indigo-600" />
-                  <h2 className="text-base font-bold text-slate-900">
+                  <TrendingUp className="w-4 h-4 text-cyan-500" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                     {chartView === '30days'
-                      ? '30-Day Detection Volume (Spam vs. Ham)'
+                      ? '30-Day Detection Volume (Threats vs. Safe)'
                       : chartView === 'risk'
-                      ? 'Estimated Spam Score Trend (%)'
+                      ? 'Estimated Risk Score Trend (%)'
                       : 'Cumulative Detections Growth'}
                   </h2>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {chartView === '30days'
-                    ? 'Daily volume comparing flagged spam vs. legitimate (ham) messages over the past 30 days.'
+                    ? 'Daily volume comparing flagged threats vs. safe messages over the past 30 days.'
                     : chartView === 'risk'
-                    ? 'Chronological progression of estimated spam risk scores across analyzed emails.'
-                    : 'Aggregate running total count of detected spam versus safe messages over time.'}
+                    ? 'Chronological progression of estimated risk scores across analyzed scans.'
+                    : 'Aggregate running total count of detected threats versus safe scans over time.'}
                 </p>
               </div>
 
-              {/* Chart View Toggle Tabs */}
-              <div className="flex items-center bg-slate-100 p-1 rounded-lg self-start sm:self-auto">
+              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg self-start sm:self-auto">
                 <button
                   type="button"
                   onClick={() => setChartView('30days')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     chartView === '30days'
-                      ? 'bg-white text-indigo-700 shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-900 text-cyan-700 dark:text-cyan-400 shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   30-Day Volume
@@ -1033,10 +1369,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setChartView('risk')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     chartView === 'risk'
-                      ? 'bg-white text-indigo-700 shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-900 text-cyan-700 dark:text-cyan-400 shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   Risk Score (%)
@@ -1044,10 +1380,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setChartView('cumulative')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     chartView === 'cumulative'
-                      ? 'bg-white text-indigo-700 shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-900 text-cyan-700 dark:text-cyan-400 shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   Cumulative
@@ -1055,298 +1391,102 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            {/* 30-Day Summary Strip (unboxed clean dividers) */}
             {chartView === '30days' && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border border-slate-200 rounded-lg bg-slate-50/50">
+              <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50/50 dark:bg-slate-950/60">
                 <div className="p-3 text-center">
-                  <div className="text-[11px] font-medium text-slate-500">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     30-Day Total
                   </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                  <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
                     {thirtyDaysTotalVolume}
                   </div>
                 </div>
                 <div className="p-3 text-center">
-                  <div className="text-[11px] font-medium text-rose-600">
-                    30-Day Spam
+                  <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    30-Day Threats
                   </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-rose-700 mt-0.5">
+                  <div className="text-base font-bold font-mono tabular-nums text-rose-700 dark:text-rose-400 mt-0.5">
                     {thirtyDaysSpamTotal}
                   </div>
                 </div>
                 <div className="p-3 text-center">
-                  <div className="text-[11px] font-medium text-emerald-600">
-                    30-Day Safe (Ham)
+                  <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    30-Day Safe
                   </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+                  <div className="text-base font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
                     {thirtyDaysHamTotal}
                   </div>
                 </div>
                 <div className="p-3 text-center">
-                  <div className="text-[11px] font-medium text-indigo-600">
+                  <div className="text-[11px] font-medium text-cyan-600 dark:text-cyan-400">
                     Peak Single Day
                   </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-indigo-700 mt-0.5">
-                    {peakDayVolume} msgs
+                  <div className="text-base font-bold font-mono tabular-nums text-cyan-700 dark:text-cyan-400 mt-0.5">
+                    {peakDayVolume} scans
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Recharts Container */}
             <div className="w-full h-72 sm:h-80">
               <ResponsiveContainer width="100%" height="100%">
                 {chartView === '30days' ? (
-                  <LineChart
-                    data={thirtyDaysData}
-                    margin={{ top: 15, right: 20, left: -10, bottom: 5 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                      interval={3}
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
+                  <LineChart data={thirtyDaysData} margin={{ top: 15, right: 20, left: -10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} interval={3} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
                     <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          const total = data.spam + data.ham;
-                          const spamRatio = total > 0 ? Math.round((data.spam / total) * 100) : 0;
-                          return (
-                            <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-xl text-xs space-y-2 border border-slate-800 min-w-[200px]">
-                              <div className="border-b border-slate-800 pb-1.5 flex items-center justify-between">
-                                <span className="font-semibold text-slate-100">
-                                  {data.fullDateLabel}
-                                </span>
-                                <span className="text-[10px] text-slate-400 font-mono">
-                                  {data.dayOfWeek}
-                                </span>
-                              </div>
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between text-rose-300">
-                                  <span>Spam Detected:</span>
-                                  <span className="font-mono font-bold text-sm tabular-nums">
-                                    {data.spam}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between text-emerald-300">
-                                  <span>Ham (Legitimate):</span>
-                                  <span className="font-mono font-bold text-sm tabular-nums">
-                                    {data.ham}
-                                  </span>
-                                </div>
-                              </div>
-                              <div className="border-t border-slate-800 pt-1.5 flex items-center justify-between text-slate-400 text-[11px]">
-                                <span>
-                                  Total:{' '}
-                                  <strong className="text-white font-mono tabular-nums">
-                                    {total}
-                                  </strong>
-                                </span>
-                                <span>
-                                  Spam Rate:{' '}
-                                  <strong className="text-rose-400 font-mono tabular-nums">
-                                    {spamRatio}%
-                                  </strong>
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
                       }}
                     />
-                    <Legend
-                      verticalAlign="top"
-                      align="right"
-                      wrapperStyle={{ paddingBottom: 10, fontSize: '12px' }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="spam"
-                      name="Spam Volume"
-                      stroke="#ef4444"
-                      strokeWidth={2.5}
-                      activeDot={{ r: 6, fill: '#ef4444', stroke: '#ffffff', strokeWidth: 2 }}
-                      dot={{ r: 3, fill: '#ef4444', stroke: '#ffffff', strokeWidth: 1.5 }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="ham"
-                      name="Ham (Legitimate) Volume"
-                      stroke="#10b981"
-                      strokeWidth={2.5}
-                      activeDot={{ r: 6, fill: '#10b981', stroke: '#ffffff', strokeWidth: 2 }}
-                      dot={{ r: 3, fill: '#10b981', stroke: '#ffffff', strokeWidth: 1.5 }}
-                    />
+                    <Legend verticalAlign="top" align="right" wrapperStyle={{ paddingBottom: 10, fontSize: '12px' }} />
+                    <Line type="monotone" dataKey="spam" name="Threats Volume" stroke="#f43f5e" strokeWidth={2.5} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="ham" name="Safe Volume" stroke="#10b981" strokeWidth={2.5} dot={{ r: 3 }} />
                   </LineChart>
                 ) : chartView === 'risk' ? (
-                  <LineChart
-                    data={trendData}
-                    margin={{ top: 15, right: 20, left: -10, bottom: 5 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                    <XAxis
-                      dataKey="timeLabel"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
-                    <YAxis
-                      domain={[0, 100]}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                      unit="%"
-                    />
+                  <LineChart data={trendData} margin={{ top: 15, right: 20, left: -10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="timeLabel" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#94a3b8' }} unit="%" />
                     <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          const isSpam = data.prediction === 'SPAM';
-                          return (
-                            <div className="bg-slate-900 text-white p-3 rounded-lg shadow-xl text-xs max-w-xs space-y-1.5 border border-slate-800">
-                              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1 text-[11px] text-slate-400">
-                                <span>
-                                  #{data.pointIndex} · {data.timeLabel}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.2 rounded font-bold text-[10px] ${
-                                    isSpam
-                                      ? 'bg-rose-500/20 text-rose-300'
-                                      : 'bg-emerald-500/20 text-emerald-300'
-                                  }`}
-                                >
-                                  {data.prediction}
-                                </span>
-                              </div>
-                              <div className="font-semibold text-slate-100 truncate">
-                                {data.subject}
-                              </div>
-                              <div className="text-[11px] text-slate-400 truncate">
-                                From: {data.sender}
-                              </div>
-                              <div className="flex justify-between items-center pt-1 border-t border-slate-800">
-                                <span className="text-slate-400">Spam Score:</span>
-                                <span className="font-mono font-bold text-sm text-indigo-400 tabular-nums">
-                                  {data.spamScore}%
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
                       }}
                     />
                     <ReferenceLine
                       y={45}
                       stroke="#f43f5e"
                       strokeDasharray="4 4"
-                      label={{
-                        value: '45% Threshold',
-                        position: 'insideTopRight',
-                        fill: '#e11d48',
-                        fontSize: 10,
-                      }}
+                      label={{ value: '45% Threshold', position: 'insideTopRight', fill: '#f43f5e', fontSize: 10 }}
                     />
-                    <Line
-                      type="monotone"
-                      dataKey="spamScore"
-                      name="Spam Score"
-                      stroke="#6366f1"
-                      strokeWidth={2.5}
-                      activeDot={{ r: 6, fill: '#4f46e5', stroke: '#ffffff', strokeWidth: 2 }}
-                      dot={(props: { cx?: number; cy?: number; payload?: { id?: string; prediction?: string }; index?: number }) => {
-                        const { cx, cy, payload, index } = props;
-                        if (cx == null || cy == null || !payload) {
-                          return <g key={`empty-dot-${index ?? 0}`} />;
-                        }
-                        const isSpam = payload.prediction === 'SPAM';
-                        return (
-                          <circle
-                            key={`dot-${payload.id || index || cx}`}
-                            cx={cx}
-                            cy={cy}
-                            r={4}
-                            fill={isSpam ? '#ef4444' : '#10b981'}
-                            stroke="#ffffff"
-                            strokeWidth={1.5}
-                          />
-                        );
-                      }}
-                    />
+                    <Line type="monotone" dataKey="spamScore" name="Risk Score" stroke="#06b6d4" strokeWidth={2.5} dot={{ r: 3 }} />
                   </LineChart>
                 ) : (
-                  <LineChart
-                    data={trendData}
-                    margin={{ top: 15, right: 20, left: -10, bottom: 5 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                    <XAxis
-                      dataKey="timeLabel"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
+                  <LineChart data={trendData} margin={{ top: 15, right: 20, left: -10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="timeLabel" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
                     <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          return (
-                            <div className="bg-slate-900 text-white p-3 rounded-lg shadow-xl text-xs space-y-1.5 border border-slate-800">
-                              <div className="text-[11px] text-slate-400 border-b border-slate-800 pb-1">
-                                Step #{data.pointIndex} ({data.timeLabel})
-                              </div>
-                              <div className="flex items-center justify-between gap-4">
-                                <span className="text-rose-300">Cumulative Spam:</span>
-                                <span className="font-mono font-bold tabular-nums">
-                                  {data.cumulativeSpam}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-4">
-                                <span className="text-emerald-300">Cumulative Legitimate:</span>
-                                <span className="font-mono font-bold tabular-nums">
-                                  {data.cumulativeLegit}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
                       }}
                     />
                     <Legend verticalAlign="top" height={36} wrapperStyle={{ fontSize: '12px' }} />
-                    <Line
-                      type="monotone"
-                      dataKey="cumulativeSpam"
-                      name="Spam Detected"
-                      stroke="#f43f5e"
-                      strokeWidth={2}
-                      dot={{ r: 3, fill: '#f43f5e' }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="cumulativeLegit"
-                      name="Legitimate Messages"
-                      stroke="#10b981"
-                      strokeWidth={2}
-                      dot={{ r: 3, fill: '#10b981' }}
-                    />
+                    <Line type="monotone" dataKey="cumulativeSpam" name="Threats Detected" stroke="#f43f5e" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="cumulativeLegit" name="Safe Messages" stroke="#10b981" strokeWidth={2} dot={{ r: 3 }} />
                   </LineChart>
                 )}
               </ResponsiveContainer>
@@ -1361,19 +1501,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
             onSelectPrediction={onSelectPrediction}
           />
 
-          {/* Deep Corpus Analysis Row: Category Distribution + Risk Dimension Comparison */}
+          {/* Category Breakdown + Risk Dimension Comparison */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* 1. Category Sub-Label Distribution */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
                 <div>
                   <div className="flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-purple-600" />
-                    <h2 className="text-base font-bold text-slate-900">
+                    <Layers className="w-4 h-4 text-purple-500" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       Classification Category Breakdown
                     </h2>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     Click any category bar to filter the classification log below.
                   </p>
                 </div>
@@ -1381,7 +1520,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedCategory(null)}
-                    className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+                    className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-500/15 rounded-md cursor-pointer"
                   >
                     <X className="w-3 h-3" />
                     <span>{selectedCategory}</span>
@@ -1396,63 +1535,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     layout="vertical"
                     margin={{ top: 5, right: 24, left: 10, bottom: 5 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={false} />
-                    <XAxis
-                      type="number"
-                      allowDecimals={false}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="category"
-                      width={130}
-                      tick={{ fontSize: 11, fill: '#334155', fontWeight: 500 }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                      tickLine={false}
-                    />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} horizontal={false} />
+                    <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis type="category" dataKey="category" width={135} tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} />
                     <Tooltip
-                      cursor={{ fill: '#f8fafc' }}
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          return (
-                            <div className="bg-slate-900 text-white p-3 rounded-lg shadow-xl text-xs space-y-1 border border-slate-800">
-                              <div className="font-bold text-slate-100">{data.category}</div>
-                              <div className="flex justify-between gap-4 text-slate-300">
-                                <span>Volume:</span>
-                                <span className="font-mono font-bold tabular-nums">
-                                  {data.count} ({data.share}%)
-                                </span>
-                              </div>
-                              <div className="flex justify-between gap-4 text-slate-300">
-                                <span>Avg Risk Score:</span>
-                                <span className="font-mono font-bold tabular-nums text-indigo-300">
-                                  {data.avgRisk}%
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
                       }}
                     />
                     <Bar
                       dataKey="count"
-                      name="Emails"
+                      name="Scans"
                       radius={[0, 6, 6, 0]}
                       barSize={20}
                       className="cursor-pointer"
-                      onClick={(barItem) => {
-                        const clickedCategory = (
-                          barItem as unknown as { payload?: { category?: string } }
-                        )?.payload?.category;
-                        if (clickedCategory) {
-                          setSelectedCategory((prev) =>
-                            prev === clickedCategory ? null : clickedCategory
-                          );
-                        }
-                      }}
                     >
                       {categoryBreakdown.map((entry) => (
                         <Cell
@@ -1475,16 +1575,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            {/* 2. Risk Dimension Profile (Spam vs. Ham) */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-              <div className="border-b border-slate-100 pb-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="border-b border-slate-100 dark:border-slate-800 pb-3.5">
                 <div className="flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-blue-600" />
-                  <h2 className="text-base font-bold text-slate-900">
-                    Risk Dimension Profile: Spam vs. Ham
+                  <Activity className="w-4 h-4 text-blue-500" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Risk Dimension Profile: Threats vs. Safe
                   </h2>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Average sub-risk scores (0–100) across urgency, financial, phishing, and structural signals.
                 </p>
               </div>
@@ -1495,58 +1594,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     data={riskDimensionComparison}
                     margin={{ top: 10, right: 16, left: -12, bottom: 5 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                    <XAxis
-                      dataKey="dimension"
-                      tick={{ fontSize: 11, fill: '#475569', fontWeight: 500 }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
-                    <YAxis
-                      domain={[0, 100]}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
-                    />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} vertical={false} />
+                    <XAxis dataKey="dimension" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#94a3b8' }} />
                     <Tooltip
-                      cursor={{ fill: '#f8fafc' }}
-                      content={({ active, payload, label }) => {
-                        if (active && payload && payload.length) {
-                          const row = payload[0].payload;
-                          return (
-                            <div className="bg-slate-900 text-white p-3 rounded-lg shadow-xl text-xs space-y-1 border border-slate-800">
-                              <div className="font-bold text-slate-100">{label} Risk</div>
-                              <div className="flex justify-between gap-4 text-rose-300">
-                                <span>Spam Average:</span>
-                                <span className="font-mono font-bold tabular-nums">
-                                  {row.spamAvg}/100
-                                </span>
-                              </div>
-                              <div className="flex justify-between gap-4 text-emerald-300">
-                                <span>Ham Average:</span>
-                                <span className="font-mono font-bold tabular-nums">
-                                  {row.hamAvg}/100
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#1e293b',
+                        color: '#f1f5f9',
+                        fontSize: '12px',
+                        borderRadius: '8px',
                       }}
                     />
                     <Legend verticalAlign="top" align="right" wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar
-                      dataKey="spamAvg"
-                      name="Spam Avg"
-                      fill="#f43f5e"
-                      radius={[4, 4, 0, 0]}
-                      barSize={22}
-                    />
-                    <Bar
-                      dataKey="hamAvg"
-                      name="Ham Avg"
-                      fill="#10b981"
-                      radius={[4, 4, 0, 0]}
-                      barSize={22}
-                    />
+                    <Bar dataKey="spamAvg" name="Threat Avg" fill="#f43f5e" radius={[4, 4, 0, 0]} barSize={22} />
+                    <Bar dataKey="hamAvg" name="Safe Avg" fill="#10b981" radius={[4, 4, 0, 0]} barSize={22} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1555,46 +1617,48 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
           {/* Threat Signals & Structural Email Telemetry Row */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Top Threat Signals */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-              <div className="border-b border-slate-100 pb-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="border-b border-slate-100 dark:border-slate-800 pb-3.5">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600" />
-                  <h2 className="text-base font-bold text-slate-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-500" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                     Top Detected Threat Signals
                   </h2>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Most frequent heuristic triggers observed across analyzed emails.
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Most frequent heuristic triggers observed across analyzed scans.
                 </p>
               </div>
 
               {topThreatPatterns.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">
+                <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                   No threat signal patterns recorded in the current view.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {topThreatPatterns.map((entry) => {
                     const hitPct =
                       totalAnalyzed > 0 ? Math.round((entry.count / totalAnalyzed) * 100) : 0;
                     return (
-                      <div
-                        key={entry.pattern}
-                        className="py-2.5 flex items-center justify-between gap-4 text-xs"
-                      >
+                      <div key={entry.pattern} className="py-2.5 flex items-center justify-between gap-4 text-xs">
                         <div className="min-w-0 flex-1">
-                          <div className="font-medium text-slate-800 truncate">{entry.pattern}</div>
-                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1.5">
+                          <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                            {entry.pattern}
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden mt-1.5">
                             <div
                               style={{ width: `${hitPct}%` }}
-                              className="h-full bg-indigo-600 rounded-full"
+                              className="h-full bg-cyan-500 rounded-full"
                             />
                           </div>
                         </div>
                         <div className="text-right shrink-0 font-mono tabular-nums">
-                          <div className="font-bold text-slate-900">{entry.count} hits</div>
-                          <div className="text-[11px] text-slate-500">{hitPct}% of emails</div>
+                          <div className="font-bold text-slate-900 dark:text-slate-100">
+                            {entry.count} hits
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {hitPct}% of scans
+                          </div>
                         </div>
                       </div>
                     );
@@ -1603,34 +1667,39 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )}
             </div>
 
-            {/* Structural Email Telemetry Comparison */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-              <div className="border-b border-slate-100 pb-3.5">
-                <h2 className="text-base font-bold text-slate-900">
-                  Structural Telemetry (Spam vs. Ham)
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="border-b border-slate-100 dark:border-slate-800 pb-3.5">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Structural Telemetry (Threats vs. Safe)
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Average surface characteristics computed from analyzed email content.
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Average surface characteristics computed from analyzed content.
                 </p>
               </div>
 
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 text-slate-500">
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                       <th className="py-2 text-left font-semibold">Feature Metric</th>
-                      <th className="py-2 text-right font-semibold text-rose-700">Spam Avg</th>
-                      <th className="py-2 text-right font-semibold text-emerald-700">Ham Avg</th>
+                      <th className="py-2 text-right font-semibold text-rose-600 dark:text-rose-400">
+                        Threat Avg
+                      </th>
+                      <th className="py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                        Safe Avg
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {structuralTelemetry.map((row) => (
-                      <tr key={row.metric} className="hover:bg-slate-50/70">
-                        <td className="py-2.5 text-slate-700 font-medium">{row.metric}</td>
-                        <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-rose-700">
+                      <tr key={row.metric} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 text-slate-700 dark:text-slate-300 font-medium">
+                          {row.metric}
+                        </td>
+                        <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400">
                           {row.spamValue}
                         </td>
-                        <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
+                        <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
                           {row.hamValue}
                         </td>
                       </tr>
@@ -1639,66 +1708,54 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </table>
               </div>
 
-              {/* Class Distribution Bar */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1.5">
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                   <span>Corpus Balance</span>
-                  <span className="font-mono tabular-nums text-slate-500">
-                    {spamCount} Spam ({spamRate}%) · {legitCount} Safe ({legitRate}%)
+                  <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {spamCount} Threats ({spamRate}%) · {legitCount} Safe ({legitRate}%)
                   </span>
                 </div>
-                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
-                  <div
-                    style={{ width: `${spamRate}%` }}
-                    className="h-full bg-rose-500 transition-all duration-300"
-                    title={`Spam: ${spamRate}%`}
-                  />
-                  <div
-                    style={{ width: `${legitRate}%` }}
-                    className="h-full bg-emerald-500 transition-all duration-300"
-                    title={`Legitimate: ${legitRate}%`}
-                  />
+                <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex">
+                  <div style={{ width: `${spamRate}%` }} className="h-full bg-rose-500" />
+                  <div style={{ width: `${legitRate}%` }} className="h-full bg-emerald-500" />
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Classification Log Summary Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          {/* Recent Scan History Table */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               <div className="flex items-center gap-3 flex-wrap">
-                <h2 className="text-base font-bold text-slate-900">
-                  Analyzed Emails Log
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Recent Scan History
                 </h2>
-                <span className="text-xs text-slate-500 font-mono tabular-nums">
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   {filteredHistory.length} of {totalAnalyzed}
                 </span>
                 {selectedCountryIso && (
                   <button
                     type="button"
                     onClick={() => setSelectedCountryIso(null)}
-                    className="flex items-center gap-1 px-2 py-0.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    className="flex items-center gap-1 px-2 py-0.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 rounded-md cursor-pointer"
                   >
                     <X className="w-3 h-3" />
-                    <span>
-                      {COUNTRY_CATALOG[selectedCountryIso]?.countryName || 'Country'}
-                    </span>
+                    <span>{COUNTRY_CATALOG[selectedCountryIso]?.countryName || 'Country'}</span>
                   </button>
                 )}
                 {onNavigateToHistory && (
                   <button
                     type="button"
                     onClick={onNavigateToHistory}
-                    className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    className="text-xs font-semibold text-cyan-600 dark:text-cyan-400 hover:underline flex items-center gap-0.5 cursor-pointer"
                   >
-                    <span>Manage in History</span>
+                    <span>Manage Full History</span>
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                {/* Search Input */}
                 <div className="relative">
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
@@ -1706,19 +1763,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     placeholder="Search sender, subject, status..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-64"
+                    className="pl-9 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 w-full sm:w-64"
                   />
                 </div>
 
-                {/* Filter Tabs */}
-                <div className="flex items-center bg-slate-100 p-1 rounded-lg">
+                <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setFilterType('ALL')}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
                       filterType === 'ALL'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
                     All
@@ -1726,24 +1782,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => setFilterType('SPAM')}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
                       filterType === 'SPAM'
-                        ? 'bg-white text-rose-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs font-semibold'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Spam
+                    Threats
                   </button>
                   <button
                     type="button"
                     onClick={() => setFilterType('NOT_SPAM')}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
                       filterType === 'NOT_SPAM'
-                        ? 'bg-white text-emerald-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs font-semibold'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Legitimate
+                    Safe
                   </button>
                 </div>
 
@@ -1751,19 +1807,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button
                     type="button"
                     onClick={handleDownloadCSV}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg transition-colors"
-                    title="Download prediction history as CSV"
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
                   >
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600" />
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-500" />
                     <span>{csvDownloaded ? 'Exported!' : 'CSV'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleDownloadJSON}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg transition-colors"
-                    title="Download prediction history as JSON"
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
                   >
-                    <FileJson className="w-3.5 h-3.5 text-purple-600" />
+                    <FileJson className="w-3.5 h-3.5 text-purple-500" />
                     <span>{jsonDownloaded ? 'Exported!' : 'JSON'}</span>
                   </button>
                 </div>
@@ -1772,7 +1826,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             {filteredHistory.length === 0 ? (
               <div className="text-center py-12 px-4 space-y-2">
-                <p className="text-slate-500 text-sm">
+                <p className="text-slate-500 dark:text-slate-400 text-sm">
                   No classifications match your search or category filter.
                 </p>
                 <button
@@ -1783,15 +1837,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     setSelectedCategory(null);
                     setSelectedCountryIso(null);
                   }}
-                  className="text-xs font-semibold text-blue-600 hover:underline"
+                  className="text-xs font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
                 >
                   Clear filters
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredHistory.map((item) => {
                   const isSpam = item.prediction === 'SPAM';
+                  const hydrated = rehydratePredictionInsights(item);
+                  const scanType = getRecordScanType(item);
                   const formattedDate = new Date(item.timestamp).toLocaleDateString([], {
                     month: 'short',
                     day: 'numeric',
@@ -1801,25 +1857,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <div
                       key={item.id}
                       onClick={() => onSelectPrediction(item)}
-                      className="p-4 sm:px-6 hover:bg-slate-50/80 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
+                      className="p-4 sm:px-6 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-1">
-                          <span className="font-mono tabular-nums text-slate-500">
-                            {formattedDate}
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
+                          <span className="font-mono text-[11px] font-semibold text-cyan-700 dark:text-cyan-400">
+                            {scanType}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="truncate max-w-[200px] sm:max-w-xs font-medium text-slate-700">
+                          <span className="font-mono tabular-nums">{formattedDate}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate max-w-[200px] sm:max-w-xs font-medium text-slate-700 dark:text-slate-300">
                             {item.inputSnapshot.sender}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>
-                            {item.category || (isSpam ? 'General Spam' : 'Legitimate')}
-                          </span>
+                          <span>{item.category || hydrated.scanClassification}</span>
                           {item.isManualOverride && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                              <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
                                 <Flag className="w-3 h-3" />
                                 Override
                               </span>
@@ -1827,21 +1883,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           )}
                         </div>
 
-                        <h4 className="text-sm font-semibold text-slate-900 group-hover:text-blue-600 transition-colors truncate">
+                        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors truncate">
                           {item.inputSnapshot.subject}
                         </h4>
 
-                        <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
                           {item.inputSnapshot.snippet}
                         </p>
                       </div>
 
                       <div className="flex items-center gap-4 shrink-0 justify-between sm:justify-end">
                         <div className="text-right">
-                          <div className="text-[11px] font-medium text-slate-500">
-                            Spam Risk
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Risk Score
                           </div>
-                          <div className="font-mono font-bold text-sm tabular-nums text-slate-900">
+                          <div className="font-mono font-bold text-sm tabular-nums text-slate-900 dark:text-slate-100">
                             {item.spamScore}%
                           </div>
                         </div>
@@ -1850,15 +1906,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <span
                             className={`inline-block text-xs font-bold px-2.5 py-1 rounded-md ${
                               isSpam
-                                ? 'bg-rose-100 text-rose-700'
-                                : 'bg-emerald-100 text-emerald-700'
+                                ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
                             }`}
                           >
-                            {isSpam ? 'SPAM' : 'NOT SPAM'}
+                            {hydrated.scanClassification || (isSpam ? 'Threat' : 'Safe')}
                           </span>
                         </div>
 
-                        <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-600 transition-colors hidden sm:block" />
+                        <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-slate-600 dark:group-hover:text-slate-300 transition-colors hidden sm:block" />
                       </div>
                     </div>
                   );

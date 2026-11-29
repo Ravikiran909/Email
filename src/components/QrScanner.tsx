@@ -305,28 +305,28 @@ export const QrScanner: React.FC<QrScannerProps> = ({
       <canvas ref={canvasRef} className="hidden" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
           <div className="flex items-center gap-2.5">
-            <QrCode className="w-6 h-6 text-indigo-600" />
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            <QrCode className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               QR Code Scanner &amp; Safety Inspector
             </h1>
           </div>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             Decode QR codes via camera or image upload and automatically screen embedded links for phishing or malicious destinations.
           </p>
         </div>
 
         {/* Mode Segmented Control */}
-        <div className="flex items-center bg-slate-100 p-1 rounded-lg self-start sm:self-auto">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg self-start sm:self-auto">
           <button
             type="button"
             onClick={() => handleModeSwitch('upload')}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               scanMode === 'upload'
-                ? 'bg-white text-indigo-700 shadow-xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Upload className="w-3.5 h-3.5" />
@@ -337,8 +337,8 @@ export const QrScanner: React.FC<QrScannerProps> = ({
             onClick={() => handleModeSwitch('camera')}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               scanMode === 'camera'
-                ? 'bg-white text-indigo-700 shadow-xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Camera className="w-3.5 h-3.5" />
@@ -350,13 +350,13 @@ export const QrScanner: React.FC<QrScannerProps> = ({
       {/* Main 2-Column Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Column: Scanner Input */}
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
           {scanMode === 'upload' ? (
             <>
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">QR Image Input</h2>
-                  <p className="text-xs text-slate-500">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">QR Image Input</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Drag &amp; drop a QR screenshot, browse files, or paste an image (Ctrl+V).
                   </p>
                 </div>
@@ -523,18 +523,18 @@ export const QrScanner: React.FC<QrScannerProps> = ({
         {/* Right Column: Decoded QR Payload & Threat Analysis */}
         <div className="lg:col-span-6">
           {parsedQr ? (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               {/* Verdict Header */}
               <div
                 className={`p-5 sm:p-6 border-b ${
                   isRisky
-                    ? 'bg-rose-50/60 border-rose-100'
-                    : 'bg-emerald-50/60 border-emerald-100'
+                    ? 'bg-rose-50/70 dark:bg-rose-950/35 border-rose-100 dark:border-rose-900/70'
+                    : 'bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-100 dark:border-emerald-900/70'
                 }`}
               >
-                <div className="flex items-center justify-between text-xs text-slate-500">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-bold uppercase tracking-wider">Decoded QR Inspection</span>
-                  <span className="font-mono font-semibold text-slate-700">
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
                     Type: {parsedQr.payloadType.replace('_', ' / ')}
                   </span>
                 </div>
@@ -554,7 +554,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                   <div>
                     <h3
                       className={`text-xl font-extrabold tracking-tight ${
-                        isRisky ? 'text-rose-700' : 'text-emerald-700'
+                        isRisky ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
                       }`}
                     >
                       {urlResult
@@ -567,7 +567,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                         ? 'Caution Advised'
                         : 'QR Payload Decoded'}
                     </h3>
-                    <p className="text-xs text-slate-600 mt-0.5">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                       {parsedQr.warningNote ||
                         (urlResult
                           ? `${urlResult.category} · ${urlResult.riskScore}% estimated risk`
@@ -581,11 +581,11 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                 {/* Raw Decoded Payload */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-xs font-bold text-slate-900">Raw QR Content</span>
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">Raw QR Content</span>
                     <button
                       type="button"
                       onClick={handleCopyPayload}
-                      className="text-xs font-medium text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       {copied ? (
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -595,21 +595,21 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                       <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs text-slate-800 break-all whitespace-pre-wrap max-h-40 overflow-y-auto">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg font-mono text-xs text-slate-800 dark:text-slate-200 break-all whitespace-pre-wrap max-h-40 overflow-y-auto">
                     {parsedQr.rawContent}
                   </div>
                 </div>
 
                 {/* Extracted Metadata */}
                 {parsedQr.metadata.length > 0 && (
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg px-3.5 text-xs">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 text-xs">
                     {parsedQr.metadata.map((row) => (
                       <div
                         key={row.label}
                         className="py-2 flex items-center justify-between gap-4"
                       >
-                        <span className="text-slate-500 font-medium">{row.label}</span>
-                        <span className="font-mono text-slate-900 truncate max-w-xs">
+                        <span className="text-slate-500 dark:text-slate-400 font-medium">{row.label}</span>
+                        <span className="font-mono text-slate-900 dark:text-slate-100 truncate max-w-xs">
                           {row.value}
                         </span>
                       </div>
@@ -619,17 +619,17 @@ export const QrScanner: React.FC<QrScannerProps> = ({
 
                 {/* Automated URL Threat Inspection */}
                 {urlResult && (
-                  <div className="space-y-3 pt-1 border-t border-slate-100">
+                  <div className="space-y-3 pt-1 border-t border-slate-100 dark:border-slate-800">
                     <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
                         Embedded URL Security Analysis
                       </h4>
-                      <span className="text-xs font-mono font-bold tabular-nums text-slate-900">
+                      <span className="text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-white">
                         Risk Score: {urlResult.riskScore}%
                       </span>
                     </div>
 
-                    <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-lg border border-slate-200">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                       {urlResult.explanation}
                     </p>
 
@@ -638,7 +638,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                         {urlResult.detectedSignals.map((sig, i) => (
                           <div
                             key={i}
-                            className="text-xs text-slate-700 bg-rose-50/50 border border-rose-200/70 rounded px-2.5 py-1.5 font-mono"
+                            className="text-xs text-slate-700 dark:text-slate-200 bg-rose-50/50 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-900/70 rounded px-2.5 py-1.5 font-mono"
                           >
                             {sig}
                           </div>
@@ -650,7 +650,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenInUrlAnalyzer(urlResult.components.normalizedUrl)}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                       >
                         <Link2 className="w-3.5 h-3.5" />
                         <span>Inspect Full Anatomy in URL Analyzer</span>
@@ -663,7 +663,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                             href={urlResult.components.normalizedUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
                           >
                             <span>Open Link</span>
                             <ExternalLink className="w-3.5 h-3.5" />
@@ -675,16 +675,16 @@ export const QrScanner: React.FC<QrScannerProps> = ({
 
                 {/* Email / SMS Text Inspection */}
                 {!urlResult && emailResult && (
-                  <div className="space-y-2 pt-1 border-t border-slate-100">
+                  <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-slate-900 uppercase tracking-wider">
+                      <span className="font-bold text-slate-900 dark:text-white uppercase tracking-wider">
                         Content Spam Screening
                       </span>
-                      <span className="font-mono font-bold tabular-nums text-slate-900">
+                      <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
                         {emailResult.prediction} · {emailResult.spamScore}% risk
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-lg border border-slate-200">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                       {emailResult.explanation}
                     </p>
                   </div>
@@ -692,14 +692,14 @@ export const QrScanner: React.FC<QrScannerProps> = ({
               </div>
 
               {/* Actions Footer */}
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="p-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={handleSave}
                   disabled={isSaving || savedRaw === parsedQr.rawContent}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 cursor-pointer ${
                     savedRaw === parsedQr.rawContent
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                       : 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600'
                   } disabled:opacity-70`}
                 >
@@ -724,7 +724,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({
                       void startCamera();
                     }
                   }}
-                  className="flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                  className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Scan Another</span>
@@ -732,12 +732,12 @@ export const QrScanner: React.FC<QrScannerProps> = ({
               </div>
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
-              <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center mb-3">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center">
+              <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 mx-auto flex items-center justify-center mb-3">
                 <QrCode className="w-6 h-6" />
               </div>
-              <h3 className="text-base font-bold text-slate-900">Ready to Scan a QR Code</h3>
-              <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1 leading-relaxed">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Ready to Scan a QR Code</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto mt-1 leading-relaxed">
                 Upload or paste a QR code image, or switch to Live Camera to decode its payload and screen embedded links before visiting them.
               </p>
             </div>

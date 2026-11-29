@@ -60,7 +60,7 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="digest-confirm-title"
@@ -69,11 +69,10 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
       }}
     >
       <div
-        className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
+        <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
               <ShieldAlert className="w-5 h-5" />
@@ -81,11 +80,11 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
             <div>
               <h2
                 id="digest-confirm-title"
-                className="text-base font-bold text-slate-900"
+                className="text-base font-bold text-slate-900 dark:text-slate-100"
               >
                 Confirm Sending Daily Spam Risk Summary
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {triggerType === 'scheduled_daily'
                   ? 'Daily high-threat schedule triggered — review and approve sending this summary email via Gmail.'
                   : 'Review the email recipient and high-threat risk summary below before sending via Gmail.'}
@@ -96,32 +95,30 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={isSending}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+            className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             aria-label="Close confirmation dialog"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Scrollable Content */}
         <div className="p-6 space-y-4 overflow-y-auto">
-          {/* Recipient & Subject Details */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200 text-xs">
+          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-              <span className="font-semibold text-slate-500">Recipient (To):</span>
-              <span className="font-mono font-semibold text-slate-900 truncate">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Recipient (To):</span>
+              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {recipientEmail || 'No recipient email configured'}
               </span>
             </div>
             <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-              <span className="font-semibold text-slate-500">Email Subject:</span>
-              <span className="font-semibold text-slate-900 text-right truncate max-w-md">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Email Subject:</span>
+              <span className="font-semibold text-slate-900 dark:text-slate-100 text-right truncate max-w-md">
                 {composedEmail.subject}
               </span>
             </div>
             <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-              <span className="font-semibold text-slate-500">Threat Snapshot:</span>
-              <span className="font-mono tabular-nums font-bold text-rose-700">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Threat Snapshot:</span>
+              <span className="font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400">
                 {composedEmail.highThreatCount} high-risk · {composedEmail.phishing24hCount}{' '}
                 phishing (24h) · Peak {composedEmail.peakSpamScore}%
               </span>
@@ -188,33 +185,31 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
             </div>
           )}
 
-          {/* Email Message Preview */}
           <div className="space-y-1.5">
-            <div className="text-xs font-bold text-slate-700">
+            <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
               Email Body Preview
             </div>
-            <pre className="p-3.5 rounded-xl bg-slate-900 text-slate-100 text-[11px] font-mono whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto border border-slate-800">
+            <pre className="p-3.5 rounded-xl bg-slate-950 text-slate-100 text-[11px] font-mono whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto border border-slate-800">
               {composedEmail.textBody}
             </pre>
           </div>
 
           {sendError && (
-            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <span>{sendError}</span>
             </div>
           )}
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             {onSkipToday && triggerType === 'scheduled_daily' && (
               <button
                 type="button"
                 onClick={onSkipToday}
                 disabled={isSending}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
                 <SkipForward className="w-3.5 h-3.5" />
                 <span>Skip Today</span>
@@ -227,7 +222,7 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={isSending}
-              className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
@@ -235,7 +230,7 @@ export const DigestSendConfirmModal: React.FC<DigestSendConfirmModalProps> = ({
               type="button"
               onClick={onConfirmSend}
               disabled={isSending || !hasGmailToken || !recipientEmail.trim()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSending ? (
                 <>

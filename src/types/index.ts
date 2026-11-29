@@ -1,9 +1,164 @@
 export type SpamPredictionLabel = 'SPAM' | 'NOT_SPAM';
 
+export type ScanClassification =
+  | 'Safe'
+  | 'Suspicious'
+  | 'Spam'
+  | 'Phishing'
+  | 'Scam'
+  | 'Promotional'
+  | 'Malicious';
+
+export type ThreatModuleId =
+  | 'phishing'
+  | 'fake_bank_payment'
+  | 'otp_scam'
+  | 'lottery_prize'
+  | 'job_scam'
+  | 'impersonation';
+
+export type ThreatRiskLevel = 'critical' | 'high' | 'moderate' | 'low' | 'none';
+
+export interface ThreatModuleAssessment {
+  id: ThreatModuleId;
+  label: string;
+  detected: boolean;
+  riskLevel: ThreatRiskLevel;
+  score: number; // 0 to 100
+  matchedSignals: string[];
+  summary: string;
+  recommendation: string;
+}
+
+export interface AttachmentThreatWarning {
+  filename: string;
+  extension: string;
+  riskLevel: 'critical' | 'high' | 'moderate' | 'low';
+  reason: string;
+  recommendation: string;
+}
+
+export interface ImpersonationAnalysisResult {
+  detected: boolean;
+  riskLevel: ThreatRiskLevel;
+  score: number; // 0 to 100
+  spoofedTarget: string | null;
+  impersonationType: 'brand' | 'executive' | 'hr_payroll' | 'banking' | 'none';
+  indicators: string[];
+  summary: string;
+  recommendation: string;
+}
+
+export interface ExtractedEmailUrlScan {
+  url: string;
+  hostname: string;
+  verdict: 'SAFE' | 'SUSPICIOUS' | 'MALICIOUS';
+  riskScore: number;
+  confidence: number;
+  category: string;
+  detectedSignals: string[];
+  explanation: string;
+}
+
+export interface ExplainableAiReport {
+  headline: string;
+  verdictSummary: string;
+  whySuspicious: string[];
+  suspiciousKeywords: string[];
+  urlPatterns: string[];
+  senderTrustIndicators: string[];
+  domainRiskIndicators: string[];
+  attachmentIndicators: string[];
+  riskScoreExplanation: string;
+  confidenceExplanation: string;
+  safetyRecommendations: string[];
+}
+
+export interface ThreatIntelProviderResult {
+  provider: 'Google Safe Browsing' | 'VirusTotal' | 'URLhaus' | 'Redirect & TLS Probe';
+  status: 'matched_threat' | 'no_match_found' | 'unavailable' | 'rate_limited' | 'error';
+  configured: boolean;
+  details: string;
+  threatLabels: string[];
+  checkedAt: string;
+}
+
+export interface ThreatIntelCheckResponse {
+  url: string;
+  hostname: string;
+  resolvedIp: string | null;
+  checkedAt: string;
+  threatMatched: boolean;
+  liveProvidersConfigured: number;
+  finalRedirectUrl: string;
+  redirectCount: number;
+  providers: ThreatIntelProviderResult[];
+  caveat: string;
+}
+
+export type ThreatReportCategory =
+  | 'spam_email'
+  | 'phishing_email'
+  | 'malicious_url'
+  | 'suspicious_website';
+
+export type ThreatReportStatus =
+  | 'pending_review'
+  | 'verified_threat'
+  | 'dismissed_false_positive';
+
+export interface ThreatReportRecord {
+  id: string;
+  userId: string;
+  reportType: ThreatReportCategory;
+  targetValue: string;
+  subjectOrTitle: string;
+  description: string;
+  status: ThreatReportStatus;
+  autoValidationScore: number;
+  autoValidationNotes: string;
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+export type HeaderAuthStatus = 'pass' | 'fail' | 'softfail' | 'neutral' | 'none' | 'missing';
+
+export interface HeaderAnomaly {
+  id: string;
+  severity: 'critical' | 'high' | 'warning' | 'info';
+  title: string;
+  detail: string;
+  field: string;
+}
+
+export interface EmailHeaderAnalysisResult {
+  hasRawHeaders: boolean;
+  from: string;
+  fromDisplayName: string;
+  fromEmail: string;
+  fromDomain: string;
+  replyTo: string;
+  replyToDomain: string;
+  returnPath: string;
+  returnPathDomain: string;
+  spf: HeaderAuthStatus;
+  dkim: HeaderAuthStatus;
+  dmarc: HeaderAuthStatus;
+  receivedCount: number;
+  originatingIps: string[];
+  messageId: string;
+  messageIdDomain: string;
+  xMailer: string;
+  anomalies: HeaderAnomaly[];
+  headerRiskScore: number; // 0 to 100
+  summary: string;
+}
+
 export interface EmailAnalysisRequest {
   subject?: string;
   sender?: string;
   body: string;
+  rawHeaders?: string;
 }
 
 export interface RiskFactor {
@@ -33,10 +188,17 @@ export interface PredictionResult {
   userId?: string;
   timestamp: string;
   prediction: SpamPredictionLabel;
-  category: string; // e.g., 'Phishing', 'Promotional', 'Urgent', 'Social', 'Scam', 'Workplace & Team', 'Transactional'
+  scanClassification?: ScanClassification;
+  category: string; // e.g., 'Phishing', 'Fake Bank & Payment', 'OTP Scam', 'Lottery & Prize', 'Job Scam', 'Impersonation', 'Promotional', 'Urgent', 'Social', 'Scam', 'Workplace & Team', 'Transactional'
   categoryDescription?: string;
   tags?: EmailCategoryTag[];
   categoryBreakdown?: CategoryBreakdownItem[];
+  threatDetectors?: ThreatModuleAssessment[];
+  headerAnalysis?: EmailHeaderAnalysisResult;
+  attachmentWarnings?: AttachmentThreatWarning[];
+  impersonationAnalysis?: ImpersonationAnalysisResult;
+  extractedUrlAnalyses?: ExtractedEmailUrlScan[];
+  explainableAi?: ExplainableAiReport;
   spamScore: number; // 0 to 100 (percentage)
   confidence: number; // 0 to 100
   thresholdApplied?: number; // 0.0 to 1.0 (default 0.45)
@@ -65,6 +227,7 @@ export interface PredictionResult {
     sender: string;
     body: string;
     snippet: string;
+    rawHeaders?: string;
   };
 }
 
@@ -75,6 +238,7 @@ export interface SampleEmail {
   sender: string;
   subject: string;
   body: string;
+  rawHeaders?: string;
   expectedLabel: SpamPredictionLabel;
   reason: string;
 }
@@ -120,3 +284,49 @@ export interface NotificationLogEntry {
   gmailMessageId: string;
 }
 
+export interface GlobalThreatFeedStatus {
+  id: 'openphish' | 'spamhaus_drop' | 'feodo_tracker' | 'urlhaus_recent';
+  name: string;
+  status: 'live' | 'unavailable' | 'rate_limited';
+  itemCount: number;
+  updatedAt: string | null;
+  note: string;
+}
+
+export interface GlobalTrendSlice {
+  label: string;
+  count: number;
+  sharePercent: number;
+}
+
+export interface GlobalPhishingIndicator {
+  url: string;
+  hostname: string;
+  suffix: string;
+  targetTheme: string;
+  source: string;
+}
+
+export interface GlobalBotnetOriginRow {
+  country: string;
+  count: number;
+  sharePercent: number;
+}
+
+export interface GlobalThreatIntelligenceResponse {
+  fetchedAt: string;
+  cacheTtlSeconds: number;
+  cached: boolean;
+  feeds: GlobalThreatFeedStatus[];
+  metrics: {
+    activePhishingUrls: number;
+    spamhausDropCidrs: number;
+    activeBotnetC2Nodes: number;
+    distinctAbusedSuffixes: number;
+  };
+  abusedSuffixes: GlobalTrendSlice[];
+  targetedThemes: GlobalTrendSlice[];
+  malwareFamilies: GlobalTrendSlice[];
+  topOriginCountries: GlobalBotnetOriginRow[];
+  recentPhishingSamples: GlobalPhishingIndicator[];
+}

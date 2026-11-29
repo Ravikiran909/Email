@@ -7,7 +7,6 @@ import {
   RotateCcw,
   Clipboard,
   Check,
-  Info,
   FileText,
   ChevronDown,
   ChevronUp,
@@ -22,23 +21,45 @@ import {
   Users,
   Megaphone,
   Gauge,
+  Landmark,
+  Smartphone,
+  Trophy,
+  Server,
+  Paperclip,
+  UserX,
+  Link2,
+  HelpCircle,
+  Bot,
+  Flag,
+  Download,
+  ArrowUpRight,
 } from 'lucide-react';
-import { PredictionResult, SampleEmail } from '../types';
+import { PredictionResult, SampleEmail, ThreatModuleId } from '../types';
 import { SAMPLE_EMAILS } from '../data/sampleEmails';
 import {
   deriveConfidenceAssessment,
-  deriveEmailCategoryTags,
-  deriveMultiCategoryBreakdown,
-  determineEmailCategory,
+  rehydratePredictionInsights,
 } from '../services/spamAnalysisService';
+import { generatePredictionPdfReport } from '../services/pdfReportService';
 import { EmailPreviewPanel } from './EmailPreviewPanel';
 
 interface EmailAnalyzerProps {
-  onAnalyze: (data: { subject: string; sender: string; body: string }, customThreshold?: number) => Promise<void>;
+  onAnalyze: (
+    data: { subject: string; sender: string; body: string; rawHeaders?: string },
+    customThreshold?: number
+  ) => Promise<void>;
   isLoading: boolean;
   currentResult: PredictionResult | null;
   threshold: number;
   onThresholdChange: (threshold: number) => void;
+  onInspectUrl?: (url: string) => void;
+  onAskAiAboutScan?: (prediction: PredictionResult) => void;
+  onReportThreat?: (prediction: PredictionResult) => void;
+  onDownloadSuccess?: (info: {
+    format: 'CSV' | 'JSON' | 'PDF';
+    filename: string;
+    recordCount: number;
+  }) => void;
 }
 
 export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
@@ -47,9 +68,14 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
   currentResult,
   threshold,
   onThresholdChange,
+  onInspectUrl,
+  onAskAiAboutScan,
+  onReportThreat,
+  onDownloadSuccess,
 }) => {
   const [subject, setSubject] = useState('');
   const [sender, setSender] = useState('');
+  const [rawHeaders, setRawHeaders] = useState('');
   const [body, setBody] = useState('');
   const [showAdvancedInputs, setShowAdvancedInputs] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -62,12 +88,14 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
     setActiveSampleId(sample.id);
     setSubject(sample.subject);
     setSender(sample.sender);
+    setRawHeaders(sample.rawHeaders || '');
     setBody(sample.body);
   };
 
   const handleClear = () => {
     setSubject('');
     setSender('');
+    setRawHeaders('');
     setBody('');
     setActiveSampleId(null);
   };
@@ -79,14 +107,14 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
         setBody(text);
       }
     } catch {
-      // Clipboard permissions may be denied in some iframe environments
+      // Clipboard permissions may be denied
     }
   };
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!body.trim()) return;
-    onAnalyze({ subject, sender, body });
+    onAnalyze({ subject, sender, body, rawHeaders });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -97,82 +125,79 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
 
   const handleCopyResult = async () => {
     if (!currentResult) return;
-    const rawText = `${currentResult.inputSnapshot?.subject || ''} ${currentResult.inputSnapshot?.sender || ''} ${currentResult.inputSnapshot?.body || ''}`.toLowerCase();
-    const scoreSummary = {
-      phishingScore: currentResult.riskFactors?.phishingRisk?.score ?? 0,
-      financialScore: currentResult.riskFactors?.financialRisk?.score ?? 0,
-      urgencyScore: currentResult.riskFactors?.urgencyRisk?.score ?? 0,
-      structuralScore: currentResult.riskFactors?.structuralRisk?.score ?? 0,
-    };
-    const tagsList = (
-      currentResult.tags && currentResult.tags.length > 0
-        ? currentResult.tags
-        : deriveEmailCategoryTags(currentResult.prediction, rawText, scoreSummary)
-    ).map((t) => t.tag);
-    const confidenceSummary = deriveConfidenceAssessment({
-      spamScore: currentResult.spamScore,
-      threshold,
-      prediction: currentResult.prediction,
-      isManualOverride: currentResult.isManualOverride,
-      riskFactors: scoreSummary,
-    });
-    const breakdownSummary = deriveMultiCategoryBreakdown(
-      currentResult.prediction,
-      rawText,
-      scoreSummary
-    )
-      .filter((item) => item.detected)
-      .map((item) => `${item.category} (${item.score}%)`)
+    const enriched = rehydratePredictionInsights(currentResult);
+    const activeModules = (enriched.threatDetectors || [])
+      .filter((m) => m.detected)
+      .map((m) => `${m.label}: ${m.score}%`)
       .join(', ');
+    const extractedUrlsSummary = (enriched.extractedUrlAnalyses || [])
+      .map((u) => `${u.url} [${u.verdict} ${u.riskScore}%]`)
+      .join('; ');
+    const attachmentsSummary = (enriched.attachmentWarnings || [])
+      .map((a) => `${a.filename} [${a.riskLevel}]`)
+      .join('; ');
 
-    const summaryText = `[Spam Analysis Summary]
-Classification: ${currentResult.prediction}
-Confidence Score: ${confidenceSummary.level} (${confidenceSummary.score}%)
-Primary Category: ${currentResult.category}
-Auto-Tagged Categories: ${tagsList.join(', ')}
-Multi-Category Breakdown: ${breakdownSummary || 'None'}
-Estimated Spam Score: ${currentResult.spamScore}%
-Subject: ${currentResult.inputSnapshot?.subject || '(No Subject)'}
-Detected Patterns: ${(currentResult.detectedPatterns || []).join(', ')}
-Explanation: ${currentResult.explanation}`;
+    const summaryText = `[Email Threat Analysis]
+Classification: ${enriched.scanClassification || enriched.prediction} (${enriched.prediction})
+Spam Risk Score: ${enriched.spamScore}%
+Confidence: ${enriched.confidence}%
+Primary Category: ${enriched.category}
+Why Suspicious: ${enriched.explainableAi?.whySuspicious.join(' ') || enriched.explanation}
+Specialized Detectors: ${activeModules || 'None'}
+Extracted URLs: ${extractedUrlsSummary || 'None'}
+Attachment Warnings: ${attachmentsSummary || 'None'}
+Impersonation Risk: ${enriched.impersonationAnalysis?.detected ? `${enriched.impersonationAnalysis.spoofedTarget || enriched.impersonationAnalysis.impersonationType} (${enriched.impersonationAnalysis.score}%)` : 'None'}
+Subject: ${enriched.inputSnapshot?.subject || '(No Subject)'}`;
 
     try {
       await navigator.clipboard.writeText(summaryText);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard write permissions may be denied in some iframe environments
+      // Clipboard write may be denied
     }
   };
 
+  const handleExportPdf = () => {
+    if (!currentResult) return;
+    const enriched = rehydratePredictionInsights(currentResult);
+    const { filename, recordCount } = generatePredictionPdfReport([enriched], {
+      scopeLabel: `Email Scan: ${enriched.inputSnapshot.subject || 'Untitled'}`,
+      filenamePrefix: 'cybershield_email_report',
+    });
+    onDownloadSuccess?.({ format: 'PDF', filename, recordCount });
+  };
+
+  const enrichedResult = currentResult ? rehydratePredictionInsights(currentResult) : null;
+
   return (
-    <div className="space-y-8">
-      {/* Main Split: Input, Classification Result, and Email Preview Side-Panel */}
+    <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Input Form */}
-        <div className="lg:col-span-6 xl:col-span-4 bg-white border border-slate-200 rounded-xl shadow-xs p-5 space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="lg:col-span-6 xl:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-5 space-y-5">
+          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Email Input Area</h2>
-              <p className="text-xs text-slate-500">
-                Paste an email body or select a preloaded sample below.
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Email Input Area</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Paste headers &amp; body or test a sample threat below.
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setShowAdvancedInputs(!showAdvancedInputs)}
-              className="text-xs text-slate-600 hover:text-slate-900 font-medium flex items-center gap-1"
+              className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium flex items-center gap-1 cursor-pointer"
             >
-              {showAdvancedInputs ? 'Hide Headers' : 'Add Subject & Sender'}
+              {showAdvancedInputs ? 'Hide Headers' : 'Add Headers'}
               {showAdvancedInputs ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
           </div>
 
           {/* Sample Selectors */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-2">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
               Test with Sample Emails:
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2 max-h-64 overflow-y-auto pr-1">
               {SAMPLE_EMAILS.map((sample) => {
                 const isSelected = activeSampleId === sample.id;
                 const isSpam = sample.expectedLabel === 'SPAM';
@@ -181,27 +206,25 @@ Explanation: ${currentResult.explanation}`;
                     key={sample.id}
                     type="button"
                     onClick={() => handleSelectSample(sample)}
-                    className={`text-left p-2.5 rounded-lg border text-xs transition-all ${
+                    className={`text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer ${
                       isSelected
-                        ? 'border-blue-500 bg-blue-50/60 ring-1 ring-blue-500'
-                        : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/80 bg-white'
+                        ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/50 ring-1 ring-indigo-500'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/80 dark:hover:bg-slate-800/60 bg-white dark:bg-slate-950/40'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="font-semibold text-slate-900 truncate">
+                    <div className="flex items-center justify-between gap-2 mb-0.5">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {sample.title}
                       </span>
                       <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                          isSpam
-                            ? 'bg-rose-100 text-rose-700'
-                            : 'bg-emerald-100 text-emerald-700'
+                        className={`text-[10px] font-bold shrink-0 ${
+                          isSpam ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
                         }`}
                       >
                         {sample.expectedLabel}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {sample.category} · {sample.sender}
                     </div>
                   </button>
@@ -211,23 +234,22 @@ Explanation: ${currentResult.explanation}`;
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Optional Header Fields */}
             {showAdvancedInputs && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-3 pt-1">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Subject Line (Optional)
                   </label>
                   <input
                     type="text"
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    placeholder="e.g. URGENT: Action required on your account"
-                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="e.g. URGENT: Wire authorization required"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Sender Address (Optional)
                   </label>
                   <input
@@ -235,7 +257,24 @@ Explanation: ${currentResult.explanation}`;
                     value={sender}
                     onChange={(e) => setSender(e.target.value)}
                     placeholder="e.g. security@unknown-domain.xyz"
-                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-2 xl:col-span-1">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Raw Email Headers / Attachments (Optional)
+                    </label>
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                      SPF · DKIM · Reply-To · MIME
+                    </span>
+                  </div>
+                  <textarea
+                    value={rawHeaders}
+                    onChange={(e) => setRawHeaders(e.target.value)}
+                    rows={3}
+                    placeholder={'From: "CEO" <ceo@corp-notice.xyz>\nReply-To: collector@gmail.com\nAuthentication-Results: spf=fail; dkim=fail; dmarc=fail'}
+                    className="w-full text-[11px] font-mono p-2.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed resize-y bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   />
                 </div>
               </div>
@@ -244,24 +283,24 @@ Explanation: ${currentResult.explanation}`;
             {/* Email Body Area */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Email Body Content <span className="text-rose-500">*</span>
                 </label>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handlePaste}
-                    className="text-[11px] font-medium text-slate-600 hover:text-slate-900 flex items-center gap-1"
+                    className="text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer"
                   >
                     <Clipboard className="w-3 h-3" />
                     Paste
                   </button>
-                  <span className="text-slate-300">|</span>
+                  <span className="text-slate-300 dark:text-slate-700">|</span>
                   <button
                     type="button"
                     onClick={handleClear}
-                    disabled={!body && !subject && !sender}
-                    className="text-[11px] font-medium text-slate-500 hover:text-rose-600 disabled:opacity-40 flex items-center gap-1"
+                    disabled={!body && !subject && !sender && !rawHeaders}
+                    className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
                     Clear
@@ -273,198 +312,165 @@ Explanation: ${currentResult.explanation}`;
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 onKeyDown={handleKeyDown}
-                rows={9}
-                placeholder="Paste the full email text here (headers, body, links, or disclaimer)..."
-                className="w-full text-xs font-mono p-3 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed resize-y bg-slate-50/50"
+                rows={8}
+                placeholder="Paste the full email text here (body, links, attachments, or disclaimer)..."
+                className="w-full text-xs font-mono p-3 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed resize-y bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
               />
 
-              <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1.5 px-0.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 mt-1.5 px-0.5">
                 <span className="font-mono tabular-nums">
-                  {charCount} characters · {wordCount} words
+                  {charCount} chars · {wordCount} words
                 </span>
-                <span className="hidden sm:inline">
-                  Press <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px]">Ctrl+Enter</kbd> to analyze
-                </span>
+                <span className="hidden sm:inline">Ctrl+Enter to scan</span>
               </div>
             </div>
 
-            {/* Custom Spam Confidence Threshold Slider */}
-            <div className="bg-slate-50/90 border border-slate-200 rounded-xl p-4 space-y-3">
+            {/* Custom Sensitivity Threshold */}
+            <div className="bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
-                  <label htmlFor="threshold-slider" className="text-xs font-bold text-slate-800">
-                    Spam Confidence Threshold
+                  <SlidersHorizontal className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <label htmlFor="threshold-slider" className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    Sensitivity Threshold
                   </label>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 tabular-nums">
-                    {threshold.toFixed(2)} ({Math.round(threshold * 100)}%)
-                  </span>
-                  {threshold !== 0.45 && (
-                    <button
-                      type="button"
-                      onClick={() => onThresholdChange(0.45)}
-                      className="text-[10px] text-slate-500 hover:text-slate-800 underline"
-                      title="Reset to standard 0.45 threshold"
-                    >
-                      Reset (0.45)
-                    </button>
-                  )}
-                </div>
+                <span className="font-mono text-xs font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                  {threshold.toFixed(2)} ({Math.round(threshold * 100)}%)
+                </span>
               </div>
 
-              {/* Range Slider */}
-              <div className="space-y-1">
-                <input
-                  id="threshold-slider"
-                  type="range"
-                  min="0.0"
-                  max="1.0"
-                  step="0.05"
-                  value={threshold}
-                  onChange={(e) => onThresholdChange(parseFloat(e.target.value))}
-                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                />
-                <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-                  <span>0.0 (High Sensitivity)</span>
-                  <span>0.45 (Standard)</span>
-                  <span>1.0 (Strict / Conservative)</span>
-                </div>
-              </div>
+              <input
+                id="threshold-slider"
+                type="range"
+                min="0.1"
+                max="0.9"
+                step="0.05"
+                value={threshold}
+                onChange={(e) => onThresholdChange(parseFloat(e.target.value))}
+                className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+              />
 
-              {/* Sensitivity Preset Buttons */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[11px] text-slate-500 mr-1">Presets:</span>
-                <button
-                  type="button"
-                  onClick={() => onThresholdChange(0.30)}
-                  className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
-                    threshold === 0.30
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  Aggressive (0.30)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onThresholdChange(0.45)}
-                  className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
-                    threshold === 0.45
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  Balanced (0.45)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onThresholdChange(0.70)}
-                  className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
-                    threshold === 0.70
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  Conservative (0.70)
-                </button>
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {[
+                  { label: 'Aggressive (0.30)', value: 0.3 },
+                  { label: 'Balanced (0.45)', value: 0.45 },
+                  { label: 'Conservative (0.70)', value: 0.7 },
+                ].map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => onThresholdChange(preset.value)}
+                    className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer ${
+                      threshold === preset.value
+                        ? 'bg-indigo-600 text-white font-semibold'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
-
-              {/* Sensitivity Explanation */}
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                {threshold < 0.35 ? (
-                  <span className="text-amber-700">
-                    <strong>High sensitivity:</strong> Flags emails even with slight urgency cues. Catches elusive spam but increases false positives.
-                  </span>
-                ) : threshold > 0.65 ? (
-                  <span className="text-indigo-700">
-                    <strong>Conservative sensitivity:</strong> Only flags messages with strong multi-factor threats. Minimizes false alarms on legitimate mail.
-                  </span>
-                ) : (
-                  <span>
-                    <strong>Balanced sensitivity:</strong> Standard provider baseline. Emails scoring &ge; {Math.round(threshold * 100)}% are classified as SPAM.
-                  </span>
-                )}
-              </p>
             </div>
 
-            {/* Submit Action */}
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={isLoading || !body.trim()}
-                className="w-full sm:w-auto px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-medium text-sm rounded-lg shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2"
-              >
-                {isLoading ? (
-                  <>
-                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    <span>Analyzing Email...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>Analyze Email</span>
-                  </>
-                )}
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={isLoading || !body.trim()}
+              className="w-full sm:w-auto px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold text-sm rounded-lg shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {isLoading ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <span>Analyzing Email...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Analyze Email</span>
+                </>
+              )}
+            </button>
           </form>
         </div>
 
-        {/* Middle Column: Prediction Result */}
+        {/* Middle Column: Classification + Explainable AI + Threat Breakdown */}
         <div className="lg:col-span-6 xl:col-span-4 space-y-6">
-          {currentResult ? (() => {
+          {enrichedResult ? (() => {
             const thresholdPercent = Math.round(threshold * 100);
-            const effectiveIsSpam = currentResult.isManualOverride
-              ? currentResult.prediction === 'SPAM'
-              : currentResult.spamScore >= thresholdPercent;
+            const effectiveIsSpam = enrichedResult.isManualOverride
+              ? enrichedResult.prediction === 'SPAM'
+              : enrichedResult.spamScore >= thresholdPercent;
             const effectivePrediction: 'SPAM' | 'NOT_SPAM' = effectiveIsSpam ? 'SPAM' : 'NOT_SPAM';
-            const isThresholdOverridden =
-              !currentResult.isManualOverride && effectivePrediction !== currentResult.prediction;
 
-            // Compute automated category and multi-label content tags dynamically
-            const fullRawText = `${currentResult.inputSnapshot?.subject || ''} ${currentResult.inputSnapshot?.sender || ''} ${currentResult.inputSnapshot?.body || ''}`.toLowerCase();
             const scoreSummary = {
-              phishingScore: currentResult.riskFactors?.phishingRisk?.score ?? 0,
-              financialScore: currentResult.riskFactors?.financialRisk?.score ?? 0,
-              urgencyScore: currentResult.riskFactors?.urgencyRisk?.score ?? 0,
-              structuralScore: currentResult.riskFactors?.structuralRisk?.score ?? 0,
+              phishingScore: enrichedResult.riskFactors?.phishingRisk?.score ?? 0,
+              financialScore: enrichedResult.riskFactors?.financialRisk?.score ?? 0,
+              urgencyScore: enrichedResult.riskFactors?.urgencyRisk?.score ?? 0,
+              structuralScore: enrichedResult.riskFactors?.structuralRisk?.score ?? 0,
             };
-            const categoryInfo = determineEmailCategory(effectivePrediction, fullRawText, scoreSummary);
-            const autoTags = deriveEmailCategoryTags(effectivePrediction, fullRawText, scoreSummary);
-            const categoryBreakdown = deriveMultiCategoryBreakdown(
-              effectivePrediction,
-              fullRawText,
-              scoreSummary
-            );
+            const headerEval = enrichedResult.headerAnalysis!;
+            const threatDetectors = enrichedResult.threatDetectors || [];
+            const activeThreatCount = threatDetectors.filter((m) => m.detected).length;
+            const categoryBreakdown = enrichedResult.categoryBreakdown || [];
             const activeBreakdownLabels = categoryBreakdown.filter((item) => item.detected);
+            const attachmentWarnings = enrichedResult.attachmentWarnings || [];
+            const impersonation = enrichedResult.impersonationAnalysis;
+            const extractedUrls = enrichedResult.extractedUrlAnalyses || [];
+            const explainableAi = enrichedResult.explainableAi;
             const confidenceAssessment = deriveConfidenceAssessment({
-              spamScore: currentResult.spamScore,
+              spamScore: enrichedResult.spamScore,
               threshold,
               prediction: effectivePrediction,
-              isManualOverride: currentResult.isManualOverride,
+              isManualOverride: enrichedResult.isManualOverride,
               riskFactors: scoreSummary,
             });
 
-            const getConfidenceBadgeClasses = (level: 'High' | 'Medium' | 'Low') => {
-              switch (level) {
-                case 'High':
-                  return 'bg-emerald-100 text-emerald-800 border-emerald-300';
-                case 'Medium':
-                  return 'bg-amber-100 text-amber-800 border-amber-300';
-                case 'Low':
-                  return 'bg-slate-100 text-slate-700 border-slate-300';
+            const getThreatModuleIcon = (id: ThreatModuleId) => {
+              switch (id) {
+                case 'phishing':
+                  return <KeyRound className="w-3.5 h-3.5" />;
+                case 'fake_bank_payment':
+                  return <Landmark className="w-3.5 h-3.5" />;
+                case 'otp_scam':
+                  return <Smartphone className="w-3.5 h-3.5" />;
+                case 'lottery_prize':
+                  return <Trophy className="w-3.5 h-3.5" />;
+                case 'job_scam':
+                  return <Briefcase className="w-3.5 h-3.5" />;
+                case 'impersonation':
+                  return <UserX className="w-3.5 h-3.5" />;
               }
             };
 
-            const effectiveCategory = categoryInfo.category;
-            const effectiveCategoryDesc = categoryInfo.description;
+            const getAuthStatusTone = (status: string) => {
+              switch (status) {
+                case 'pass':
+                  return 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900';
+                case 'fail':
+                  return 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-900';
+                case 'softfail':
+                case 'none':
+                  return 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900';
+                default:
+                  return 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+              }
+            };
 
             const getTagIcon = (tagName: string) => {
               switch (tagName) {
                 case 'Phishing':
                   return <KeyRound className="w-3.5 h-3.5" />;
+                case 'Fake Bank & Payment':
+                  return <Landmark className="w-3.5 h-3.5" />;
+                case 'OTP Scam':
+                  return <Smartphone className="w-3.5 h-3.5" />;
+                case 'Lottery & Prize':
+                  return <Trophy className="w-3.5 h-3.5" />;
+                case 'Job Scam':
+                  return <Briefcase className="w-3.5 h-3.5" />;
+                case 'Header Spoof':
+                  return <Server className="w-3.5 h-3.5" />;
+                case 'Impersonation':
+                  return <UserX className="w-3.5 h-3.5" />;
                 case 'Urgent':
                   return <Flame className="w-3.5 h-3.5" />;
                 case 'Promotional':
@@ -476,15 +482,13 @@ Explanation: ${currentResult.explanation}`;
                   return <Banknote className="w-3.5 h-3.5" />;
                 case 'Transactional':
                   return <Package className="w-3.5 h-3.5" />;
-                case 'Workplace':
-                  return <Briefcase className="w-3.5 h-3.5" />;
                 default:
                   return <Tag className="w-3.5 h-3.5" />;
               }
             };
 
             const getBreakdownBarColor = (tone: string, detected: boolean) => {
-              if (!detected) return 'bg-slate-200';
+              if (!detected) return 'bg-slate-200 dark:bg-slate-700';
               switch (tone) {
                 case 'danger':
                   return 'bg-rose-500';
@@ -505,119 +509,23 @@ Explanation: ${currentResult.explanation}`;
               }
             };
 
-            const getTagToneClasses = (tone: string) => {
-              switch (tone) {
-                case 'danger':
-                  return 'bg-rose-50 text-rose-800 border-rose-200';
-                case 'warning':
-                  return 'bg-red-50 text-red-800 border-red-200';
-                case 'purple':
-                  return 'bg-purple-50 text-purple-800 border-purple-200';
-                case 'sky':
-                  return 'bg-sky-50 text-sky-800 border-sky-200';
-                case 'amber':
-                  return 'bg-amber-50 text-amber-800 border-amber-200';
-                case 'emerald':
-                  return 'bg-emerald-50 text-emerald-800 border-emerald-200';
-                case 'blue':
-                  return 'bg-blue-50 text-blue-800 border-blue-200';
-                default:
-                  return 'bg-slate-50 text-slate-800 border-slate-200';
-              }
-            };
-
-            const getCategoryMeta = (cat: string) => {
-              switch (cat) {
-                case 'Phishing':
-                  return {
-                    icon: <KeyRound className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-rose-100 text-rose-800 border-rose-200',
-                    cardBg: 'bg-rose-50/70 border-rose-200',
-                    iconBg: 'bg-rose-100 text-rose-700',
-                  };
-                case 'Scam':
-                case 'Financial Scam':
-                  return {
-                    icon: <Banknote className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-amber-100 text-amber-800 border-amber-200',
-                    cardBg: 'bg-amber-50/70 border-amber-200',
-                    iconBg: 'bg-amber-100 text-amber-700',
-                  };
-                case 'Promotional':
-                case 'Marketing':
-                case 'Marketing Spam':
-                  return {
-                    icon: <Megaphone className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-purple-100 text-purple-800 border-purple-200',
-                    cardBg: 'bg-purple-50/70 border-purple-200',
-                    iconBg: 'bg-purple-100 text-purple-700',
-                  };
-                case 'Urgent':
-                case 'Urgent Threat':
-                  return {
-                    icon: <Flame className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-red-100 text-red-800 border-red-200',
-                    cardBg: 'bg-red-50/70 border-red-200',
-                    iconBg: 'bg-red-100 text-red-700',
-                  };
-                case 'Social':
-                  return {
-                    icon: <Users className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-sky-100 text-sky-800 border-sky-200',
-                    cardBg: 'bg-sky-50/70 border-sky-200',
-                    iconBg: 'bg-sky-100 text-sky-700',
-                  };
-                case 'General Spam':
-                  return {
-                    icon: <ShieldAlert className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-orange-100 text-orange-800 border-orange-200',
-                    cardBg: 'bg-orange-50/70 border-orange-200',
-                    iconBg: 'bg-orange-100 text-orange-700',
-                  };
-                case 'Workplace & Team':
-                case 'Work / Team':
-                  return {
-                    icon: <Briefcase className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-blue-100 text-blue-800 border-blue-200',
-                    cardBg: 'bg-blue-50/70 border-blue-200',
-                    iconBg: 'bg-blue-100 text-blue-700',
-                  };
-                case 'Transactional':
-                case 'E-commerce':
-                  return {
-                    icon: <Package className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                    cardBg: 'bg-emerald-50/70 border-emerald-200',
-                    iconBg: 'bg-emerald-100 text-emerald-700',
-                  };
-                default:
-                  return {
-                    icon: <MailCheck className="w-3.5 h-3.5" />,
-                    badgeStyle: 'bg-slate-100 text-slate-800 border-slate-200',
-                    cardBg: 'bg-slate-50 border-slate-200',
-                    iconBg: 'bg-slate-100 text-slate-700',
-                  };
-              }
-            };
-
-            const catMeta = getCategoryMeta(effectiveCategory);
+            const classificationLabel =
+              enrichedResult.scanClassification || (effectiveIsSpam ? 'Spam' : 'Safe');
 
             return (
-              <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-                {/* Result Header Badge */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+                {/* Verdict Header */}
                 <div
                   className={`p-5 sm:p-6 border-b ${
                     effectiveIsSpam
-                      ? 'bg-rose-50/60 border-rose-100'
-                      : 'bg-emerald-50/60 border-emerald-100'
+                      ? 'bg-rose-50/70 dark:bg-rose-950/35 border-rose-100 dark:border-rose-900/70'
+                      : 'bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-100 dark:border-emerald-900/70'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Classification Result
-                    </span>
-                    <span className="text-xs text-slate-500 font-mono tabular-nums">
-                      {new Date(currentResult.timestamp).toLocaleTimeString([], {
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold">Classification Result</span>
+                    <span className="font-mono tabular-nums">
+                      {new Date(enrichedResult.timestamp).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
                       })}
@@ -626,10 +534,8 @@ Explanation: ${currentResult.explanation}`;
 
                   <div className="mt-3 flex items-center gap-3">
                     <div
-                      className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
-                        effectiveIsSpam
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-emerald-600 text-white'
+                      className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 text-white ${
+                        effectiveIsSpam ? 'bg-rose-600' : 'bg-emerald-600'
                       }`}
                     >
                       {effectiveIsSpam ? (
@@ -639,389 +545,488 @@ Explanation: ${currentResult.explanation}`;
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <h3
-                          className={`text-2xl font-extrabold tracking-tight ${
-                            effectiveIsSpam
-                              ? 'text-rose-700'
-                              : 'text-emerald-700'
-                          }`}
-                        >
-                          {effectiveIsSpam ? 'Spam Detected' : 'Not Spam (Legitimate)'}
-                        </h3>
-                        <span
-                          data-testid="confidence-score-badge"
-                          title={confidenceAssessment.reason}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold border shadow-2xs tabular-nums ${getConfidenceBadgeClasses(
-                            confidenceAssessment.level
-                          )}`}
-                        >
-                          <Gauge className="w-3.5 h-3.5 shrink-0" />
-                          <span>Confidence: {confidenceAssessment.level}</span>
-                          <span className="font-mono opacity-80">
-                            ({confidenceAssessment.score}%)
-                          </span>
+                      <h3
+                        className={`text-2xl font-extrabold tracking-tight ${
+                          effectiveIsSpam
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {classificationLabel}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                        <span className="font-semibold">{enrichedResult.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <Gauge className="w-3.5 h-3.5" />
+                          {confidenceAssessment.level} ({confidenceAssessment.score}%)
                         </span>
                       </div>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        {currentResult.isManualOverride
-                          ? `Manually overridden (originally classified as ${currentResult.originalPrediction === 'SPAM' ? 'SPAM' : 'NOT SPAM'}).`
-                          : effectiveIsSpam
-                          ? 'Risk score meets or exceeds custom sensitivity threshold.'
-                          : 'Risk score is below active sensitivity threshold.'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Automated Category Sub-label Badge & Auto-Tags */}
-                  <div className="mt-4 pt-3.5 border-t border-slate-200/70 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                          Category:
-                        </span>
-                        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-extrabold border shadow-2xs ${catMeta.badgeStyle}`}>
-                          {catMeta.icon}
-                          <span>{effectiveCategory}</span>
-                        </span>
-                      </div>
-                      {effectiveCategoryDesc && (
-                        <span className="text-xs text-slate-600 font-medium hidden sm:inline max-w-sm truncate" title={effectiveCategoryDesc}>
-                          {effectiveCategoryDesc}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-                      <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
-                        Auto-Tags:
-                      </span>
-                      {autoTags.map((t, idx) => (
-                        <React.Fragment key={t.tag}>
-                          {idx > 0 && (
-                            <span aria-hidden="true" className="text-slate-300">
-                              ·
-                            </span>
-                          )}
-                          <span className="font-semibold text-slate-800">{t.tag}</span>
-                        </React.Fragment>
-                      ))}
                     </div>
                   </div>
                 </div>
 
-                {/* Spam Score & Gauge */}
-                <div className="p-5 sm:p-6 space-y-5 border-b border-slate-100">
+                {/* Body Sections */}
+                <div className="p-5 sm:p-6 space-y-5">
+                  {/* Threat Score Bar + Categories */}
                   <div>
                     <div className="flex items-baseline justify-between mb-2">
-                      <span className="text-xs font-bold text-slate-700">
-                        Estimated Spam Score
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Threat Score
                       </span>
                       <div className="flex items-baseline gap-2">
-                        <span className="text-2xl font-extrabold font-mono tabular-nums text-slate-900">
-                          {currentResult.spamScore}%
+                        <span className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                          {enrichedResult.spamScore}%
                         </span>
-                        <span className="text-xs text-slate-500 font-mono">
-                          (Cut-off: {thresholdPercent}%)
+                        <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          (Cut-off {thresholdPercent}%)
                         </span>
                       </div>
                     </div>
 
-                    {/* Visual Progress Bar with Threshold Marker */}
-                    <div className="relative w-full h-3.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="relative w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                       <div
-                        style={{ width: `${currentResult.spamScore}%` }}
+                        style={{ width: `${enrichedResult.spamScore}%` }}
                         className={`h-full transition-all duration-300 ${
                           effectiveIsSpam ? 'bg-rose-500' : 'bg-emerald-500'
                         }`}
                       />
-                      {/* Vertical Cut-off Marker */}
                       <div
                         style={{ left: `${thresholdPercent}%` }}
-                        className="absolute top-0 bottom-0 w-1 bg-slate-900 z-10 -ml-0.5"
-                        title={`Custom threshold: ${thresholdPercent}%`}
+                        className="absolute top-0 bottom-0 w-1 bg-slate-900 dark:bg-white -ml-0.5"
                       />
                     </div>
 
-                    <div className="flex justify-between text-[11px] text-slate-400 mt-1.5 font-mono">
-                      <span>0% (Clean)</span>
-                      <span className="text-indigo-600 font-semibold font-mono">
-                        Threshold: {threshold.toFixed(2)} ({thresholdPercent}%)
-                      </span>
-                      <span>100% (High Risk)</span>
-                    </div>
-
-                    {/* Multi-Category Labels Alongside Spam Score */}
                     <div
                       data-testid="score-category-labels"
-                      className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5"
+                      className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs"
                     >
-                      <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
+                      <span className="text-slate-500 dark:text-slate-400 font-semibold">
                         Categories:
                       </span>
-                      {activeBreakdownLabels.length > 0 ? (
-                        activeBreakdownLabels.map((item) => (
-                          <span
-                            key={item.category}
-                            title={item.reason}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${getTagToneClasses(
-                              item.tone
-                            )}`}
-                          >
+                      {(activeBreakdownLabels.length > 0
+                        ? activeBreakdownLabels
+                        : [{ category: enrichedResult.category, score: enrichedResult.spamScore }]
+                      ).map((item, idx) => (
+                        <React.Fragment key={item.category}>
+                          {idx > 0 && <span className="text-slate-300 dark:text-slate-700">·</span>}
+                          <span className="inline-flex items-center gap-1 font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                             {getTagIcon(item.category)}
                             <span>{item.category}</span>
-                            <span className="font-mono opacity-80">{item.score}%</span>
+                            <span className="font-mono text-slate-500 dark:text-slate-400">
+                              {item.score}%
+                            </span>
                           </span>
-                        ))
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold bg-slate-50 text-slate-700 border-slate-200">
-                          {getTagIcon(effectiveCategory)}
-                          <span>{effectiveCategory}</span>
-                        </span>
-                      )}
+                        </React.Fragment>
+                      ))}
                     </div>
                   </div>
 
-                  {/* Sensitivity Override Notice if Verdict Changed */}
-                  {isThresholdOverridden && (
-                    <div className="p-3 bg-purple-50 border border-purple-200 rounded-lg text-xs text-purple-900 space-y-1">
-                      <div className="flex items-center gap-1.5 font-semibold text-purple-900">
-                        <SlidersHorizontal className="w-4 h-4 text-purple-700 shrink-0" />
-                        <span>Threshold Sensitivity Override Active</span>
+                  {/* EXPLAINABLE AI: "Why is this suspicious?" */}
+                  {explainableAi && (
+                    <section
+                      aria-label="Explainable AI analysis"
+                      className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-950/60 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <HelpCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                          <span>{explainableAi.headline}</span>
+                        </h4>
+                        <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                          {explainableAi.riskScoreExplanation.split(':')[0]}
+                        </span>
                       </div>
-                      <p className="text-[11px] text-purple-800 leading-relaxed">
-                        Under the default threshold (0.45 / 45%), this message was classified as{' '}
-                        <strong>{currentResult.prediction}</strong>. With your custom threshold of{' '}
-                        <strong>{threshold.toFixed(2)} ({thresholdPercent}%)</strong>, the verdict shifts to{' '}
-                        <strong className={effectiveIsSpam ? 'text-rose-700' : 'text-emerald-700'}>
-                          {effectivePrediction}
-                        </strong>.
-                      </p>
-                    </div>
+
+                      <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4 leading-relaxed">
+                        {explainableAi.whySuspicious.map((reason, i) => (
+                          <li key={i}>{reason}</li>
+                        ))}
+                      </ul>
+
+                      <div className="grid grid-cols-1 gap-2 pt-1 text-[11px]">
+                        {explainableAi.suspiciousKeywords.length > 0 && (
+                          <div className="text-slate-600 dark:text-slate-400">
+                            <strong className="text-slate-800 dark:text-slate-200">Keywords: </strong>
+                            <span className="font-mono">
+                              {explainableAi.suspiciousKeywords.slice(0, 6).join(', ')}
+                            </span>
+                          </div>
+                        )}
+                        {explainableAi.senderTrustIndicators.length > 0 && (
+                          <div className="text-slate-600 dark:text-slate-400">
+                            <strong className="text-slate-800 dark:text-slate-200">Sender Trust: </strong>
+                            {explainableAi.senderTrustIndicators.join(' · ')}
+                          </div>
+                        )}
+                        {explainableAi.domainRiskIndicators.length > 0 && (
+                          <div className="text-slate-600 dark:text-slate-400">
+                            <strong className="text-slate-800 dark:text-slate-200">Domain Signals: </strong>
+                            {explainableAi.domainRiskIndicators.slice(0, 3).join(' · ')}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
+                        <div>{explainableAi.riskScoreExplanation}</div>
+                        <div>{explainableAi.confidenceExplanation}</div>
+                      </div>
+                    </section>
                   )}
 
-                  {/* Estimate Disclaimer */}
-                  <div className="p-3 bg-amber-50 border border-amber-200/80 rounded-lg text-xs text-amber-900 space-y-1">
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                      <span>Important: Estimated Score</span>
-                    </div>
-                    <p className="text-[11px] text-amber-800 leading-relaxed">
-                      This score is calculated from weighted linguistic signals, phishing indicators, and structural email heuristics. Adjust the threshold slider to tune sensitivity.
-                    </p>
-                  </div>
-
-                  {/* Automated Threat / Content Categorization Card + Auto-Tags */}
-                  <div className="space-y-3 pt-1">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                        Threat &amp; Content Categorization
-                      </h4>
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        Automated Tagging
-                      </span>
-                    </div>
-                    <div className={`p-3.5 rounded-xl border flex items-start gap-3 ${catMeta.cardBg}`}>
-                      <div className={`p-2 rounded-lg border border-white/60 shrink-0 shadow-2xs ${catMeta.iconBg}`}>
-                        {catMeta.icon}
-                      </div>
-                      <div className="space-y-1">
-                        <div className="text-xs font-extrabold text-slate-900 flex items-center gap-2">
-                          <span>{effectiveCategory}</span>
-                          {effectiveIsSpam ? (
-                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.2 rounded bg-rose-600 text-white font-bold">
-                              Spam Sub-type
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.2 rounded bg-emerald-600 text-white font-bold">
-                              Verified Legitimate
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-600 leading-relaxed">
-                          {effectiveCategoryDesc}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Multi-Category Breakdown Matrix */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span className="font-semibold text-slate-700">
-                          Multi-Category Breakdown ({activeBreakdownLabels.length} active)
+                  {/* Attachment Threat Warnings */}
+                  {attachmentWarnings.length > 0 && (
+                    <div className="space-y-2" data-testid="attachment-threat-warnings">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider flex items-center gap-1.5">
+                          <Paperclip className="w-3.5 h-3.5" />
+                          <span>Attachment Threat Warnings</span>
+                        </h4>
+                        <span className="font-mono text-[11px] text-rose-600 dark:text-rose-400 tabular-nums">
+                          {attachmentWarnings.length} flagged
                         </span>
-                        <span>Per-category signal strength</span>
                       </div>
-                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
-                        {categoryBreakdown.map((item) => (
+                      <div className="space-y-2">
+                        {attachmentWarnings.map((att) => (
                           <div
-                            key={item.category}
-                            className={`px-3 py-2.5 space-y-1.5 ${
-                              item.detected ? 'bg-white' : 'bg-slate-50/40 opacity-75'
-                            }`}
+                            key={att.filename}
+                            className="p-3 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/35 text-xs space-y-1"
                           >
-                            <div className="flex items-center justify-between gap-2 text-xs">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold shrink-0 text-[11px] ${
-                                    item.detected
-                                      ? getTagToneClasses(item.tone)
-                                      : 'bg-slate-100 text-slate-600 border-slate-200'
-                                  }`}
-                                >
-                                  {getTagIcon(item.category)}
-                                  <span>{item.category}</span>
-                                </span>
-                                <span className="text-[11px] text-slate-500 truncate">
-                                  {item.reason}
-                                </span>
-                              </div>
-                              <span
-                                className={`font-mono tabular-nums font-bold shrink-0 ${
-                                  item.detected ? 'text-slate-900' : 'text-slate-400'
-                                }`}
-                              >
-                                {item.score}%
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-bold text-slate-900 dark:text-white truncate">
+                                {att.filename}
+                              </span>
+                              <span className="font-mono text-[11px] font-bold text-rose-700 dark:text-rose-400 shrink-0 uppercase">
+                                {att.riskLevel} · {att.extension}
                               </span>
                             </div>
-                            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                style={{ width: `${item.score}%` }}
-                                className={`h-full transition-all duration-300 ${getBreakdownBarColor(
-                                  item.tone,
-                                  item.detected
-                                )}`}
-                              />
+                            <div className="text-[11px] text-rose-800 dark:text-rose-200">
+                              {att.reason}
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                              {att.recommendation}
                             </div>
                           </div>
                         ))}
                       </div>
                     </div>
+                  )}
 
-                    {/* Multi-Label Content Tags */}
-                    {autoTags.length > 0 && (
-                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <span className="font-semibold text-slate-600">Applied Tags:</span>
-                        {autoTags.map((item, idx) => (
-                          <React.Fragment key={item.tag}>
-                            {idx > 0 && (
-                              <span aria-hidden="true" className="text-slate-300">
-                                ·
+                  {/* Email Impersonation Detection */}
+                  {impersonation && impersonation.detected && (
+                    <div className="space-y-2" data-testid="email-impersonation-card">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                          <UserX className="w-3.5 h-3.5" />
+                          <span>Email Impersonation Detection</span>
+                        </h4>
+                        <span className="font-mono text-[11px] font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                          {impersonation.score}% risk
+                        </span>
+                      </div>
+                      <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/35 text-xs space-y-1.5">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          Spoofed / Impersonated Target: {impersonation.spoofedTarget || impersonation.impersonationType}
+                        </div>
+                        <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700 dark:text-slate-300">
+                          {impersonation.indicators.map((ind, idx) => (
+                            <li key={idx}>{ind}</li>
+                          ))}
+                        </ul>
+                        <p className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                          {impersonation.recommendation}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extracted Email URLs & Combined Detection */}
+                  {extractedUrls.length > 0 && (
+                    <div className="space-y-2" data-testid="extracted-email-urls">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
+                          <Link2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>Extracted URLs ({extractedUrls.length})</span>
+                        </h4>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Linked to email score
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-950/50">
+                        {extractedUrls.map((link) => (
+                          <div key={link.url} className="p-2.5 space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {link.hostname || link.url}
                               </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`font-mono tabular-nums font-bold text-[11px] ${
+                                    link.verdict === 'MALICIOUS'
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : link.verdict === 'SUSPICIOUS'
+                                      ? 'text-amber-700 dark:text-amber-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {link.verdict} · {link.riskScore}%
+                                </span>
+                                {onInspectUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onInspectUrl(link.url)}
+                                    className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                  >
+                                    <span>Inspect</span>
+                                    <ArrowUpRight className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                              <div
+                                style={{ width: `${link.riskScore}%` }}
+                                className={`h-full ${
+                                  link.verdict === 'MALICIOUS'
+                                    ? 'bg-rose-500'
+                                    : link.verdict === 'SUSPICIOUS'
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                }`}
+                              />
+                            </div>
+                            {link.detectedSignals.length > 0 && (
+                              <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                {link.detectedSignals.slice(0, 3).join(' · ')}
+                              </div>
                             )}
-                            <span className="font-medium text-slate-700">{item.tag}</span>
-                          </React.Fragment>
+                          </div>
                         ))}
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
-                {/* Risk Factor Breakdown */}
-                <div className="space-y-3 pt-1">
-                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Risk Breakdown by Factor
-                  </h4>
+                  {/* Specialized Threat Detectors */}
+                  <div className="space-y-2 pt-1" data-testid="specialized-threat-detectors">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                        Specialized Threat Detectors
+                      </h4>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {activeThreatCount} of {threatDetectors.length} flagged
+                      </span>
+                    </div>
 
-                  <div className="space-y-2.5">
-                    {Object.values(currentResult.riskFactors).map((factor) => (
-                      <div key={factor.name} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-slate-700">{factor.name}</span>
-                          <span className="font-mono tabular-nums font-semibold text-slate-900">
-                            {factor.score}%
-                          </span>
-                        </div>
-                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            style={{ width: `${factor.score}%` }}
-                            className={`h-full ${
-                              factor.score > 50 ? 'bg-rose-500' : 'bg-blue-500'
-                            }`}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Detected Patterns */}
-                {currentResult.detectedPatterns.length > 0 && (
-                  <div className="pt-2">
-                    <h4 className="text-xs font-bold text-slate-900 mb-2">
-                      Detected Key Signals
-                    </h4>
-                    <div className="space-y-1.5">
-                      {currentResult.detectedPatterns.map((pat, idx) => (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-950/40">
+                      {threatDetectors.map((mod) => (
                         <div
-                          key={idx}
-                          className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 font-mono"
+                          key={mod.id}
+                          className={`px-3 py-2.5 space-y-1.5 ${
+                            mod.detected ? 'bg-rose-50/40 dark:bg-rose-950/20' : ''
+                          }`}
                         >
-                          {pat}
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`shrink-0 ${
+                                  mod.detected
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                              >
+                                {getThreatModuleIcon(mod.id)}
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {mod.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`text-[10px] font-bold uppercase ${
+                                  mod.detected
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-emerald-700 dark:text-emerald-400'
+                                }`}
+                              >
+                                {mod.detected ? mod.riskLevel : 'clear'}
+                              </span>
+                              <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 w-9 text-right">
+                                {mod.score}%
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${mod.score}%` }}
+                              className={`h-full transition-all duration-300 ${
+                                mod.detected
+                                  ? mod.score >= 70
+                                    ? 'bg-rose-600'
+                                    : 'bg-amber-500'
+                                  : 'bg-slate-300 dark:bg-slate-700'
+                              }`}
+                            />
+                          </div>
+
+                          {mod.detected && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed pt-0.5">
+                              {mod.summary}
+                            </p>
+                          )}
                         </div>
                       ))}
                     </div>
                   </div>
-                )}
 
-                {/* Natural Language Explanation */}
-                <div className="pt-2">
-                  <h4 className="text-xs font-bold text-slate-900 mb-1">
-                    Analysis Explanation
-                  </h4>
-                  <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-lg border border-slate-200">
-                    {currentResult.explanation}
-                  </p>
+                  {/* Email Header Analysis */}
+                  <div className="space-y-2 pt-1" data-testid="email-header-analysis">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
+                        <Server className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        <span>Header Authentication</span>
+                      </h4>
+                      <span
+                        className={`text-[11px] font-mono tabular-nums font-bold ${
+                          headerEval.headerRiskScore >= 40
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : headerEval.headerRiskScore >= 20
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        Header Risk: {headerEval.headerRiskScore}%
+                      </span>
+                    </div>
+
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-950/40 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      <div className="p-2.5 grid grid-cols-3 gap-2">
+                        {(['spf', 'dkim', 'dmarc'] as const).map((mech) => {
+                          const status = headerEval[mech];
+                          return (
+                            <div
+                              key={mech}
+                              className={`border rounded-md px-2 py-1 text-center ${getAuthStatusTone(
+                                status
+                              )}`}
+                            >
+                              <div className="text-[10px] font-bold uppercase opacity-75">{mech}</div>
+                              <div className="font-mono text-xs font-bold uppercase">{status}</div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                        {headerEval.summary}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Multi-Category Breakdown Matrix */}
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                        Category Signal Matrix
+                      </h4>
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        {activeBreakdownLabels.length} active
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-950/40">
+                      {categoryBreakdown.map((item) => (
+                        <div key={item.category} className="px-3 py-2 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                              {getTagIcon(item.category)}
+                              <span>{item.category}</span>
+                            </span>
+                            <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200">
+                              {item.score}%
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${item.score}%` }}
+                              className={`h-full transition-all duration-300 ${getBreakdownBarColor(
+                                item.tone,
+                                item.detected
+                              )}`}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Actions Footer */}
+                <div className="p-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>PDF Report</span>
+                  </button>
+
+                  {onAskAiAboutScan && (
+                    <button
+                      type="button"
+                      onClick={() => onAskAiAboutScan(enrichedResult)}
+                      className="px-3 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      <span>Ask AI</span>
+                    </button>
+                  )}
+
+                  {onReportThreat && (
+                    <button
+                      type="button"
+                      onClick={() => onReportThreat(enrichedResult)}
+                      className="px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-900 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Flag className="w-3.5 h-3.5" />
+                      <span>Report</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleCopyResult}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors flex items-center gap-1.5 ml-auto cursor-pointer"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Clipboard className="w-3.5 h-3.5" />}
+                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                  </button>
                 </div>
               </div>
-
-              {/* Actions Footer */}
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
-                <button
-                  onClick={handleCopyResult}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Clipboard className="w-3.5 h-3.5" />}
-                  {copied ? 'Copied to Clipboard' : 'Copy Summary'}
-                </button>
-
-                <button
-                  onClick={() => {
-                    handleClear();
-                  }}
-                  className="text-xs text-blue-600 hover:text-blue-800 font-medium"
-                >
-                  Analyze Another
-                </button>
-              </div>
-            </div>
-          );
-        })() : (
-            /* Empty Result State */
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center shadow-xs">
-              <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center mb-3">
+            );
+          })() : (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center shadow-xs">
+              <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 mx-auto flex items-center justify-center mb-3">
                 <FileText className="w-6 h-6" />
               </div>
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Ready for Analysis
               </h3>
-              <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1 mb-4 leading-relaxed">
-                Paste any email content or select one of the test samples on the left, then click{' '}
-                <strong className="text-slate-700">Analyze Email</strong> to view spam classifications.
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto mt-1 leading-relaxed">
+                Paste any email or select a sample on the left, then click <strong className="text-slate-700 dark:text-slate-200">Analyze Email</strong> to see Explainable AI, extracted URLs, attachment alerts, and impersonation checks.
               </p>
-              <div className="text-[11px] text-slate-400 border-t border-slate-100 pt-3">
-                Evaluates lexical patterns, urgency signals, and structural markers.
-              </div>
             </div>
           )}
         </div>
 
         {/* Right Column: Dedicated Email Preview Side-Panel */}
-        <div className="lg:col-span-12 xl:col-span-4 xl:sticky xl:top-24">
+        <div className="lg:col-span-12 xl:col-span-4 xl:sticky xl:top-6">
           <EmailPreviewPanel
-            result={currentResult}
+            result={enrichedResult}
             draftSubject={subject}
             draftSender={sender}
             draftBody={body}
+            draftRawHeaders={rawHeaders}
+            onInspectUrl={onInspectUrl}
           />
         </div>
       </div>

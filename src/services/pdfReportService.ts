@@ -1,7 +1,11 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { PredictionResult } from '../types';
-import { deriveEmailCategoryTags } from './spamAnalysisService';
+import {
+  deriveEmailCategoryTags,
+  rehydratePredictionInsights,
+} from './spamAnalysisService';
+import { UrlAnalysisResult, urlAnalysisToPredictionResult } from './urlAnalysisService';
 
 export interface PdfExportOptions {
   scopeLabel?: string;
@@ -15,7 +19,6 @@ export interface PdfExportResult {
 
 function sanitizePdfText(text: string | undefined | null): string {
   if (!text) return '';
-  // Strip non-Latin control characters that built-in Helvetica font cannot render cleanly
   return String(text)
     .replace(/\r\n/g, '\n')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
@@ -24,12 +27,14 @@ function sanitizePdfText(text: string | undefined | null): string {
 }
 
 export function generatePredictionPdfReport(
-  records: PredictionResult[],
+  rawRecords: PredictionResult[],
   options: PdfExportOptions = {}
 ): PdfExportResult {
-  if (records.length === 0) {
+  if (rawRecords.length === 0) {
     throw new Error('Cannot generate PDF report with zero records.');
   }
+
+  const records = rawRecords.map(rehydratePredictionInsights);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -57,20 +62,20 @@ export function generatePredictionPdfReport(
   const dateStr = generatedDate.toISOString().slice(0, 10);
   const scopeText =
     options.scopeLabel ||
-    (totalRecords === 1 ? 'Single Record Report' : `Analysis Export (${totalRecords} records)`);
+    (totalRecords === 1 ? 'Single Scan Security Report' : `Security Audit (${totalRecords} records)`);
 
   // 1. Top Header Banner
-  doc.setFillColor(15, 23, 42); // slate-900
-  doc.rect(0, 0, pageWidth, 32, 'F');
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageWidth, 34, 'F');
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('Email Spam Detection Report', marginX, 13);
+  doc.setFontSize(15.5);
+  doc.text('CyberShield AI · Cybersecurity Threat Report', marginX, 13);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.setTextColor(203, 213, 225); // slate-300
+  doc.setTextColor(203, 213, 225);
   doc.text(
     sanitizePdfText(`Scope: ${scopeText}  |  Generated: ${generatedDate.toLocaleString()}`),
     marginX,
@@ -78,38 +83,38 @@ export function generatePredictionPdfReport(
   );
 
   doc.setFontSize(8.5);
-  doc.setTextColor(148, 163, 184); // slate-400
-  doc.text('Automated Threat Classification & Signal Telemetry', marginX, 26.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text('Email Spam, Impersonation, Attachment & Malicious URL Detection Platform', marginX, 27);
 
   // 2. Executive Summary KPI Strip
-  let cursorY = 39;
+  let cursorY = 41;
   const boxGap = 3.5;
   const boxWidth = (contentWidth - boxGap * 3) / 4;
   const boxHeight = 19;
 
   const kpis = [
     {
-      label: 'TOTAL ANALYZED',
+      label: 'TOTAL SCANNED',
       value: `${totalRecords}`,
-      sub: `${totalRecords === 1 ? '1 record' : `${totalRecords} records`}`,
+      sub: `${totalRecords === 1 ? '1 scan record' : `${totalRecords} scan records`}`,
       valueColor: [15, 23, 42] as [number, number, number],
     },
     {
-      label: 'SPAM DETECTED',
+      label: 'THREATS DETECTED',
       value: `${spamCount}`,
       sub: `${spamRate}% of selection`,
       valueColor: [225, 29, 72] as [number, number, number],
     },
     {
-      label: 'SAFE (NOT SPAM)',
+      label: 'SAFE VERDICT',
       value: `${legitCount}`,
       sub: `${legitRate}% of selection`,
       valueColor: [5, 150, 105] as [number, number, number],
     },
     {
-      label: 'AVG RISK SCORE',
+      label: 'AVG THREAT SCORE',
       value: `${avgRisk}%`,
-      sub: 'Composite probability',
+      sub: '0-100 risk index',
       valueColor: [79, 70, 229] as [number, number, number],
     },
   ];
@@ -137,11 +142,11 @@ export function generatePredictionPdfReport(
 
   cursorY += boxHeight + 8;
 
-  // 3. Summary Table of Records
+  // 3. Summary Table
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
-  doc.text('Classification Overview', marginX, cursorY);
+  doc.text('Classification & Threat Overview', marginX, cursorY);
   cursorY += 3;
 
   const tableRows = records.map((item) => {
@@ -153,20 +158,20 @@ export function generatePredictionPdfReport(
       hour: '2-digit',
       minute: '2-digit',
     });
-    const statusLabel = item.prediction === 'SPAM' ? 'SPAM' : 'NOT SPAM';
+    const statusLabel = item.scanClassification || (item.prediction === 'SPAM' ? 'Spam' : 'Safe');
     return [
       sanitizePdfText(shortDate),
-      statusLabel,
-      sanitizePdfText(item.category || (item.prediction === 'SPAM' ? 'General Spam' : 'Legitimate')),
+      sanitizePdfText(statusLabel.toUpperCase()),
+      sanitizePdfText(item.category || 'General'),
       `${item.spamScore}%`,
-      sanitizePdfText(item.inputSnapshot?.sender || '(Unspecified)').slice(0, 34),
-      sanitizePdfText(item.inputSnapshot?.subject || '(No Subject)').slice(0, 48),
+      `${item.confidence}%`,
+      sanitizePdfText(item.inputSnapshot?.subject || item.inputSnapshot?.sender || '(Input)').slice(0, 48),
     ];
   });
 
   autoTable(doc, {
     startY: cursorY,
-    head: [['Timestamp', 'Verdict', 'Category', 'Risk', 'Sender', 'Subject']],
+    head: [['Timestamp', 'Verdict', 'Category', 'Score', 'Conf.', 'Subject / Target']],
     body: tableRows,
     margin: { left: marginX, right: marginX },
     styles: {
@@ -189,19 +194,19 @@ export function generatePredictionPdfReport(
     },
     columnStyles: {
       0: { cellWidth: 27 },
-      1: { cellWidth: 20, fontStyle: 'bold' },
-      2: { cellWidth: 26 },
-      3: { cellWidth: 13, halign: 'right', fontStyle: 'bold' },
-      4: { cellWidth: 42 },
+      1: { cellWidth: 24, fontStyle: 'bold' },
+      2: { cellWidth: 30 },
+      3: { cellWidth: 14, halign: 'right', fontStyle: 'bold' },
+      4: { cellWidth: 14, halign: 'right' },
       5: { cellWidth: 'auto' },
     },
     didParseCell: (data) => {
       if (data.section === 'body' && data.column.index === 1) {
         const text = String(data.cell.raw || '');
-        if (text === 'SPAM') {
-          data.cell.styles.textColor = [225, 29, 72];
-        } else {
+        if (text === 'SAFE') {
           data.cell.styles.textColor = [5, 150, 105];
+        } else {
+          data.cell.styles.textColor = [225, 29, 72];
         }
       }
     },
@@ -212,7 +217,7 @@ export function generatePredictionPdfReport(
     cursorY + 30;
   cursorY = lastTableY + 10;
 
-  // 4. Detailed Record Profiles
+  // 4. Detailed Record Breakdowns (with Explainable AI, Extracted URLs & Recommendations)
   if (cursorY > pageHeight - 40) {
     doc.addPage();
     cursorY = 18;
@@ -221,10 +226,10 @@ export function generatePredictionPdfReport(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
-  doc.text('Detailed Record Breakdowns', marginX, cursorY);
+  doc.text('Detailed Threat & Explainable AI Analysis', marginX, cursorY);
   cursorY += 6;
 
-  records.forEach((item, index) => {
+  records.slice(0, 25).forEach((item, index) => {
     const isSpam = item.prediction === 'SPAM';
     const rawText = `${item.inputSnapshot?.subject || ''} ${item.inputSnapshot?.sender || ''} ${item.inputSnapshot?.body || ''}`;
     const tags = (
@@ -238,41 +243,53 @@ export function generatePredictionPdfReport(
           })
     ).map((t) => t.tag);
 
-    const explanationLines = doc.splitTextToSize(
-      sanitizePdfText(item.explanation || 'No explanation recorded.'),
-      contentWidth - 8
-    );
-    const snippetSource = sanitizePdfText(
-      item.inputSnapshot?.body?.slice(0, 320) || item.inputSnapshot?.snippet || ''
-    );
-    const snippetLines = doc.splitTextToSize(
-      snippetSource + ((item.inputSnapshot?.body?.length || 0) > 320 ? '...' : ''),
+    const xai = item.explainableAi;
+    const whyLines = doc.splitTextToSize(
+      sanitizePdfText(
+        `Why is this suspicious?: ${(xai?.whySuspicious || [item.explanation]).slice(0, 3).join(' ')}`
+      ),
       contentWidth - 8
     );
 
+    const extractedUrlsText =
+      item.extractedUrlAnalyses && item.extractedUrlAnalyses.length > 0
+        ? `Extracted URLs (${item.extractedUrlAnalyses.length}): ${item.extractedUrlAnalyses
+            .slice(0, 4)
+            .map((u) => `${u.hostname} [${u.verdict} ${u.riskScore}%]`)
+            .join(', ')}`
+        : 'Extracted URLs: None detected';
+    const urlLines = doc.splitTextToSize(sanitizePdfText(extractedUrlsText), contentWidth - 8);
+
+    const recText =
+      xai?.safetyRecommendations && xai.safetyRecommendations.length > 0
+        ? `Recommendations: ${xai.safetyRecommendations.slice(0, 2).join(' ')}`
+        : '';
+    const recLines = recText
+      ? doc.splitTextToSize(sanitizePdfText(recText), contentWidth - 8)
+      : [];
+
     const patternsText =
       item.detectedPatterns.length > 0
-        ? item.detectedPatterns.slice(0, 5).map(sanitizePdfText).join('  |  ')
+        ? item.detectedPatterns.slice(0, 5).map(sanitizePdfText).join(' | ')
         : 'None';
     const patternLines = doc.splitTextToSize(`Signals: ${patternsText}`, contentWidth - 8);
 
     const estimatedCardHeight =
-      36 +
-      explanationLines.length * 3.8 +
+      34 +
+      whyLines.length * 3.8 +
+      urlLines.length * 3.8 +
       patternLines.length * 3.8 +
-      snippetLines.length * 3.8;
+      recLines.length * 3.8;
 
     if (cursorY + estimatedCardHeight > pageHeight - 18) {
       doc.addPage();
       cursorY = 18;
     }
 
-    // Record Card Container
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(203, 213, 225);
     doc.roundedRect(marginX, cursorY, contentWidth, estimatedCardHeight, 2, 2, 'FD');
 
-    // Card Title Band
     doc.setFillColor(isSpam ? 255 : 236, isSpam ? 241 : 253, isSpam ? 242 : 245);
     doc.rect(marginX + 0.2, cursorY + 0.2, contentWidth - 0.4, 9.5, 'F');
 
@@ -281,17 +298,14 @@ export function generatePredictionPdfReport(
     doc.setTextColor(15, 23, 42);
     const subjectTitle = sanitizePdfText(
       `#${index + 1}  ${item.inputSnapshot?.subject || '(No Subject)'}`
-    ).slice(0, 74);
+    ).slice(0, 68);
     doc.text(subjectTitle, marginX + 4, cursorY + 6.3);
 
     doc.setFontSize(8.5);
-    if (isSpam) {
-      doc.setTextColor(225, 29, 72);
-    } else {
-      doc.setTextColor(5, 150, 105);
-    }
+    doc.setTextColor(isSpam ? 225 : 5, isSpam ? 29 : 150, isSpam ? 72 : 105);
+    const finalVerdict = (item.scanClassification || (isSpam ? 'SPAM' : 'SAFE')).toUpperCase();
     doc.text(
-      `${isSpam ? 'SPAM' : 'NOT SPAM'} (${item.spamScore}%)`,
+      `VERDICT: ${finalVerdict} (${item.spamScore}%)`,
       pageWidth - marginX - 4,
       cursorY + 6.3,
       { align: 'right' }
@@ -299,53 +313,55 @@ export function generatePredictionPdfReport(
 
     let innerY = cursorY + 14.5;
 
-    // Metadata line
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
     const metaLine = sanitizePdfText(
-      `From: ${item.inputSnapshot?.sender || '(Unspecified)'}   |   Category: ${
+      `Source: ${item.inputSnapshot?.sender || '(Unspecified)'}  |  Category: ${
         item.category || 'General'
-      }   |   Tags: ${tags.join(', ')}   |   Confidence: ${item.confidence}%`
+      }  |  Confidence: ${item.confidence}%  |  Tags: ${tags.slice(0, 4).join(', ')}`
     );
     doc.text(metaLine.slice(0, 118), marginX + 4, innerY);
     innerY += 5;
 
-    // Risk Factors line
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.8);
     doc.setTextColor(51, 65, 85);
     const rf = item.riskFactors;
-    const rfLine = `Sub-Risks:  Urgency ${rf?.urgencyRisk?.score ?? 0}%  ·  Financial ${
-      rf?.financialRisk?.score ?? 0
-    }%  ·  Phishing ${rf?.phishingRisk?.score ?? 0}%  ·  Structural ${
-      rf?.structuralRisk?.score ?? 0
-    }%${item.isManualOverride ? '  ·  [Manual Override]' : ''}`;
-    doc.text(rfLine, marginX + 4, innerY);
-    innerY += 5.5;
+    doc.text(
+      `Risk Factors:  Urgency ${rf?.urgencyRisk?.score ?? 0}%  ·  Financial ${
+        rf?.financialRisk?.score ?? 0
+      }%  ·  Phishing ${rf?.phishingRisk?.score ?? 0}%  ·  Structural ${
+        rf?.structuralRisk?.score ?? 0
+      }%`,
+      marginX + 4,
+      innerY
+    );
+    innerY += 5.2;
 
-    // Signals
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.8);
+    doc.setTextColor(30, 41, 59);
+    doc.text(whyLines, marginX + 4, innerY);
+    innerY += whyLines.length * 3.8 + 1.5;
+
     doc.setTextColor(71, 85, 105);
     doc.text(patternLines, marginX + 4, innerY);
     innerY += patternLines.length * 3.8 + 1.5;
 
-    // Explanation
-    doc.setTextColor(30, 41, 59);
-    doc.text(explanationLines, marginX + 4, innerY);
-    innerY += explanationLines.length * 3.8 + 1.5;
+    doc.setTextColor(79, 70, 229);
+    doc.text(urlLines, marginX + 4, innerY);
+    innerY += urlLines.length * 3.8 + 1.5;
 
-    // Content Excerpt
-    doc.setFont('courier', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(snippetLines, marginX + 4, innerY);
+    if (recLines.length > 0) {
+      doc.setTextColor(5, 150, 105);
+      doc.text(recLines, marginX + 4, innerY);
+    }
 
     cursorY += estimatedCardHeight + 5;
   });
 
-  // 5. Add Footer with Page Numbers across all pages
+  // 5. Footer
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
@@ -356,7 +372,7 @@ export function generatePredictionPdfReport(
     doc.setFontSize(7.5);
     doc.setTextColor(148, 163, 184);
     doc.text(
-      'Email Spam Detection  ·  Offline Audit Report',
+      'CyberShield AI · Email Spam & Malicious URL Detection Platform',
       marginX,
       pageHeight - 7.5
     );
@@ -368,7 +384,7 @@ export function generatePredictionPdfReport(
     );
   }
 
-  const prefix = options.filenamePrefix || 'email_spam_report';
+  const prefix = options.filenamePrefix || 'cybershield_security_report';
   const filename = `${prefix}_${dateStr}.pdf`;
   doc.save(filename);
 
@@ -376,4 +392,14 @@ export function generatePredictionPdfReport(
     filename,
     recordCount: totalRecords,
   };
+}
+
+export function generateUrlAnalysisPdfReport(
+  urlResult: UrlAnalysisResult
+): PdfExportResult {
+  const converted = urlAnalysisToPredictionResult(urlResult);
+  return generatePredictionPdfReport([converted], {
+    scopeLabel: `URL Threat Audit — ${urlResult.components.hostname}`,
+    filenamePrefix: 'cybershield_url_report',
+  });
 }

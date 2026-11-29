@@ -33,8 +33,13 @@ import {
   PredictionResult,
   RiskFactor,
   SpamPredictionLabel,
+  ThreatReportCategory,
+  ThreatReportRecord,
+  ThreatReportStatus,
 } from './types';
 import { createDefaultNotificationSettings } from './services/dailyDigestService';
+import { runSpamAnalysis } from './services/spamAnalysisService';
+import { analyzeUrl } from './services/urlAnalysisService';
 
 const typedFirebaseConfig = firebaseConfig as typeof firebaseConfig & {
   firestoreDatabaseId?: string;
@@ -258,6 +263,8 @@ export function buildFirestoreAnalysisPayload(
     safeBody.slice(0, 140)
   );
 
+  const rawHeaders = clampString(result.inputSnapshot?.rawHeaders, 8000, '').trim();
+
   return {
     id: safeId,
     userId: safeUserId,
@@ -307,6 +314,7 @@ export function buildFirestoreAnalysisPayload(
       sender: nonEmptyString(result.inputSnapshot?.sender, 300, '(Unspecified Sender)'),
       body: safeBody,
       snippet: safeSnippet,
+      ...(rawHeaders ? { rawHeaders } : {}),
     },
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -429,6 +437,9 @@ export function subscribeToUserAnalyses(
               sender: String(data.inputSnapshot?.sender || '(Unspecified Sender)'),
               body: String(data.inputSnapshot?.body || ''),
               snippet: String(data.inputSnapshot?.snippet || ''),
+              ...(typeof data.inputSnapshot?.rawHeaders === 'string' && data.inputSnapshot.rawHeaders
+                ? { rawHeaders: data.inputSnapshot.rawHeaders }
+                : {}),
             },
           };
         })
@@ -466,6 +477,28 @@ export async function saveAnalysisToFirestore(
       originalPrediction: payload.originalPrediction,
       isManualOverride: payload.isManualOverride,
     };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveBulkAnalysesToFirestore(
+  userId: string,
+  results: PredictionResult[]
+): Promise<number> {
+  if (results.length === 0) return 0;
+  const path = `users/${userId}/analyses`;
+  try {
+    for (let i = 0; i < results.length; i += 400) {
+      const chunk = results.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach((item) => {
+        const payload = buildFirestoreAnalysisPayload(item, userId);
+        batch.set(doc(db, 'users', userId, 'analyses', payload.id), payload);
+      });
+      await batch.commit();
+    }
+    return results.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -748,5 +781,181 @@ export async function saveNotificationLog(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// --- User Threat Reporting & Moderation Queue ---
+export function validateThreatReportInput(params: {
+  reportType: ThreatReportCategory;
+  targetValue: string;
+  subjectOrTitle: string;
+  description: string;
+}): { score: number; notes: string } {
+  const isUrlReport =
+    params.reportType === 'malicious_url' || params.reportType === 'suspicious_website';
+  if (isUrlReport) {
+    const res = analyzeUrl(params.targetValue, 0.45);
+    const notes =
+      res.detectedSignals.length > 0
+        ? `Auto-check (${res.verdict}, ${res.riskScore}%): ${res.detectedSignals.slice(0, 2).join('; ')}`
+        : `Auto-check (${res.verdict}, ${res.riskScore}%): No lexical red flags found locally; requires analyst or threat-intel review.`;
+    return {
+      score: Math.round(clamp(res.riskScore, 0, 100)),
+      notes: notes.slice(0, 500),
+    };
+  }
+
+  const emailRes = runSpamAnalysis(
+    {
+      subject: params.subjectOrTitle,
+      sender: '',
+      body: `${params.targetValue}\n${params.description}`,
+    },
+    0.45
+  );
+  const notes =
+    emailRes.detectedPatterns.length > 0
+      ? `Auto-check (${emailRes.scanClassification || emailRes.prediction}, ${emailRes.spamScore}%): ${emailRes.detectedPatterns.slice(0, 2).join('; ')}`
+      : `Auto-check (${emailRes.scanClassification || emailRes.prediction}, ${emailRes.spamScore}%): Minimal heuristic cues; queued for verification.`;
+  return {
+    score: Math.round(clamp(emailRes.spamScore, 0, 100)),
+    notes: notes.slice(0, 500),
+  };
+}
+
+export function subscribeToThreatReports(
+  userId: string,
+  onData: (reports: ThreatReportRecord[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${userId}/threatReports`;
+  const reportsQuery = query(
+    collection(db, 'users', userId, 'threatReports'),
+    where('userId', '==', userId)
+  );
+
+  return onSnapshot(
+    reportsQuery,
+    (snapshot) => {
+      const items: ThreatReportRecord[] = snapshot.docs
+        .map((docSnap) => {
+          const data = docSnap.data();
+          const status: ThreatReportStatus =
+            data.status === 'verified_threat' || data.status === 'dismissed_false_positive'
+              ? data.status
+              : 'pending_review';
+          const reportType: ThreatReportCategory =
+            data.reportType === 'phishing_email' ||
+            data.reportType === 'malicious_url' ||
+            data.reportType === 'suspicious_website'
+              ? data.reportType
+              : 'spam_email';
+          return {
+            id: String(data.id || docSnap.id),
+            userId: String(data.userId || userId),
+            reportType,
+            targetValue: String(data.targetValue || ''),
+            subjectOrTitle: String(data.subjectOrTitle || ''),
+            description: String(data.description || ''),
+            status,
+            autoValidationScore: Number(data.autoValidationScore ?? 0),
+            autoValidationNotes: String(data.autoValidationNotes || ''),
+            createdAt: String(data.createdAt || new Date().toISOString()),
+            reviewedAt: typeof data.reviewedAt === 'string' && data.reviewedAt ? data.reviewedAt : undefined,
+          };
+        })
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedError) {
+        if (onError && wrappedError instanceof Error) {
+          onError(wrappedError);
+        } else {
+          throw wrappedError;
+        }
+      }
+    }
+  );
+}
+
+export async function submitThreatReportToFirestore(
+  userId: string,
+  input: {
+    reportType: ThreatReportCategory;
+    targetValue: string;
+    subjectOrTitle: string;
+    description: string;
+  }
+): Promise<ThreatReportRecord> {
+  const safeId = sanitizeId(`rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  const safeUserId = sanitizeId(userId);
+  const path = `users/${userId}/threatReports/${safeId}`;
+  const validation = validateThreatReportInput(input);
+  const createdAt = new Date().toISOString();
+
+  const payload = {
+    id: safeId,
+    userId: safeUserId,
+    reportType: input.reportType,
+    targetValue: nonEmptyString(input.targetValue, 2000, '(No target provided)'),
+    subjectOrTitle: nonEmptyString(input.subjectOrTitle, 200, 'Reported Threat'),
+    description: clampString(input.description.trim(), 2000, ''),
+    status: 'pending_review' as ThreatReportStatus,
+    autoValidationScore: validation.score,
+    autoValidationNotes: validation.notes,
+    createdAt,
+    reviewedAt: '',
+    serverCreatedAt: serverTimestamp(),
+    serverUpdatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'users', userId, 'threatReports', safeId), payload);
+    return {
+      id: payload.id,
+      userId: payload.userId,
+      reportType: payload.reportType,
+      targetValue: payload.targetValue,
+      subjectOrTitle: payload.subjectOrTitle,
+      description: payload.description,
+      status: payload.status,
+      autoValidationScore: payload.autoValidationScore,
+      autoValidationNotes: payload.autoValidationNotes,
+      createdAt: payload.createdAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function moderateThreatReportInFirestore(
+  userId: string,
+  reportId: string,
+  nextStatus: ThreatReportStatus
+): Promise<void> {
+  const path = `users/${userId}/threatReports/${reportId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'threatReports', reportId), {
+      status: nextStatus,
+      reviewedAt: nextStatus === 'pending_review' ? '' : new Date().toISOString(),
+      serverUpdatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteThreatReportFromFirestore(
+  userId: string,
+  reportId: string
+): Promise<void> {
+  const path = `users/${userId}/threatReports/${reportId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'threatReports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
