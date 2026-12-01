@@ -8,9 +8,12 @@ import {
   AlertCircle,
   ShieldCheck,
   RefreshCw,
+  ShieldAlert,
+  ArrowRight,
 } from 'lucide-react';
 import {
   DailyNotificationSettings,
+  EmergencyAlertSettings,
   NotificationLogEntry,
 } from '../types';
 import { DailyDigestEvaluation } from '../services/dailyDigestService';
@@ -33,6 +36,8 @@ interface SettingsViewProps {
   onUpdateNotificationSettings: (next: DailyNotificationSettings) => Promise<void>;
   onConnectGmail: () => Promise<void>;
   onOpenDigestSendModal: (triggerType: 'scheduled_daily' | 'manual_now') => void;
+  emergencyAlertSettings?: EmergencyAlertSettings | null;
+  onOpenEmergencyAlerts?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -48,6 +53,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateNotificationSettings,
   onConnectGmail,
   onOpenDigestSendModal,
+  emergencyAlertSettings,
+  onOpenEmergencyAlerts,
 }) => {
   const [statusData, setStatusData] = useState<ThreatIntelStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -289,6 +296,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Emergency Contact & Email Alerts Shortcut */}
+      {onOpenEmergencyAlerts && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Emergency Contact &amp; Email Alerts
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {emergencyAlertSettings?.contactPhoneVerified
+                  ? `Verified contact: ${emergencyAlertSettings.contactName}`
+                  : 'No verified emergency contact yet'}{' '}
+                ·{' '}
+                {emergencyAlertSettings?.alertEmailVerified
+                  ? `Verified alert email: ${emergencyAlertSettings.alertEmail}`
+                  : 'No verified alert email yet'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenEmergencyAlerts}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer"
+          >
+            <span>Manage Emergency Alerts</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Daily Email Digest Automation Panel */}
       {notificationSettings && digestEvaluation && (

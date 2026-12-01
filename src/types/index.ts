@@ -371,3 +371,71 @@ export interface GlobalThreatIntelligenceResponse {
   globalGeoHeatmap?: GlobalCountryThreatHeat[];
   regionalThreatSummary?: GlobalRegionalThreatSummary[];
 }
+
+export type EmergencyAlertChannel = 'emergency_contact' | 'email' | 'both';
+
+export type EmergencyDeliveryStatus =
+  | 'not_requested'
+  | 'awaiting_confirmation'
+  | 'sent'
+  | 'failed';
+
+export interface EmergencyAlertSettings {
+  id: string;
+  userId: string;
+  alertsEnabled: boolean;
+  autoAlertEnabled: boolean;
+  autoAlertMinConfidence: number;
+  defaultAlertChannel: 'ask_each_time' | EmergencyAlertChannel;
+  includeMessageExcerpt: boolean;
+  dataAccessConsentGranted: boolean;
+  dataAccessConsentAt: string;
+  contactName: string;
+  contactPhone: string;
+  contactPhoneVerified: boolean;
+  contactPhoneVerifiedAt: string;
+  alertEmail: string;
+  alertEmailVerified: boolean;
+  alertEmailVerifiedAt: string;
+}
+
+export interface EmergencyAlertLog {
+  id: string;
+  userId: string;
+  createdAtIso: string;
+  detectionId: string;
+  channelType: 'email' | 'sms' | 'call' | 'url';
+  senderOrCaller: string;
+  detectionResult: string;
+  confidenceScore: number;
+  spamScore: number;
+  reason: string;
+  requestedChannels: EmergencyAlertChannel;
+  smsStatus: EmergencyDeliveryStatus;
+  smsTargetMasked: string;
+  smsError: string;
+  emailStatus: EmergencyDeliveryStatus;
+  emailTarget: string;
+  emailError: string;
+  emailSubject: string;
+  triggeredBy: 'manual' | 'auto_enabled';
+}
+
+export interface EmergencyDetectionContext {
+  detectionId: string;
+  channelType: 'email' | 'sms' | 'call' | 'url';
+  senderOrCaller: string;
+  detectionResult: string;
+  confidenceScore: number;
+  spamScore: number;
+  detectedAt: string;
+  reason: string;
+  excerpt?: string;
+}
+
+export interface EmergencyAlertProviderStatus {
+  resendConfigured: boolean;
+  twilioConfigured: boolean;
+  gmailRelaySupported: boolean;
+}
+

@@ -12,6 +12,8 @@ import { ThreatAnalyticsView } from './components/ThreatAnalyticsView';
 import { CyberShieldChat } from './components/CyberShieldChat';
 import { ReportsCenter } from './components/ReportsCenter';
 import { SettingsView } from './components/SettingsView';
+import { EmergencyAlertsView } from './components/EmergencyAlertsView';
+import { EmergencyAlertPreviewModal } from './components/EmergencyAlertPreviewModal';
 import { ThreatAlerts } from './components/ThreatAlerts';
 import { DigestSendConfirmModal } from './components/DigestSendConfirmModal';
 import { Toast, ToastNotification } from './components/Toast';
@@ -25,9 +27,22 @@ import {
   sendGmailDigestEmail,
 } from './services/dailyDigestService';
 import {
+  buildEmergencyContextFromPrediction,
+  composeEmergencyAlertPreview,
+  createDefaultEmergencyAlertSettings,
+  dispatchEmergencyAlert,
+  fetchEmergencyAlertProviders,
+  maskPhoneNumber,
+} from './services/emergencyAlertService';
+import {
   DailyDigestTriggerType,
   DailyNotificationSettings,
   EmailAnalysisRequest,
+  EmergencyAlertChannel,
+  EmergencyAlertLog,
+  EmergencyAlertProviderStatus,
+  EmergencyAlertSettings,
+  EmergencyDetectionContext,
   NotificationLogEntry,
   PredictionResult,
   ThreatReportCategory,
@@ -60,6 +75,13 @@ import {
   submitThreatReportToFirestore,
   moderateThreatReportInFirestore,
   deleteThreatReportFromFirestore,
+  subscribeToEmergencyAlertSettings,
+  saveEmergencyAlertSettings,
+  subscribeToEmergencyAlertLogs,
+  createEmergencyAlertLog,
+  updateEmergencyAlertLogStatus,
+  deleteEmergencyAlertLog,
+  clearEmergencyAlertLogs,
 } from './firebase';
 
 function buildInitialSampleAnalyses(): PredictionResult[] {
@@ -221,6 +243,31 @@ export default function App() {
   const [scheduleTick, setScheduleTick] = useState<number>(() => Date.now());
   const dueToastDateRef = useRef<string | null>(null);
 
+  // Emergency Contact & Email Alert state
+  const [emergencySettings, setEmergencySettings] =
+    useState<EmergencyAlertSettings | null>(null);
+  const [emergencyLogs, setEmergencyLogs] = useState<EmergencyAlertLog[]>([]);
+  const [emergencyProviders, setEmergencyProviders] =
+    useState<EmergencyAlertProviderStatus | null>(null);
+  const [emergencyModalState, setEmergencyModalState] = useState<{
+    isOpen: boolean;
+    detection: EmergencyDetectionContext | null;
+    initialChannel: EmergencyAlertChannel;
+    pendingLogId: string | null;
+    isSending: boolean;
+    lastOutcome: {
+      log: EmergencyAlertLog;
+      mobileSmsLaunchUri?: string;
+    } | null;
+  }>({
+    isOpen: false,
+    detection: null,
+    initialChannel: 'email',
+    pendingLogId: null,
+    isSending: false,
+    lastOutcome: null,
+  });
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     try {
@@ -281,6 +328,12 @@ export default function App() {
     return createDefaultNotificationSettings(user.uid, user.email);
   }, [notificationSettings, user]);
 
+  const activeEmergencySettings = useMemo(() => {
+    if (emergencySettings) return emergencySettings;
+    if (!user) return null;
+    return createDefaultEmergencyAlertSettings(user.uid);
+  }, [emergencySettings, user]);
+
   const digestEvaluation = useMemo(() => {
     if (!activeNotificationSettings) return null;
     return evaluateDailyDigestTrigger(
@@ -340,6 +393,8 @@ export default function App() {
     let unsubscribeNotifSettings: (() => void) | null = null;
     let unsubscribeNotifLogs: (() => void) | null = null;
     let unsubscribeThreatReports: (() => void) | null = null;
+    let unsubscribeEmergencySettings: (() => void) | null = null;
+    let unsubscribeEmergencyLogs: (() => void) | null = null;
     let isMounted = true;
 
     const cleanupSubscriptions = () => {
@@ -359,6 +414,14 @@ export default function App() {
         unsubscribeThreatReports();
         unsubscribeThreatReports = null;
       }
+      if (unsubscribeEmergencySettings) {
+        unsubscribeEmergencySettings();
+        unsubscribeEmergencySettings = null;
+      }
+      if (unsubscribeEmergencyLogs) {
+        unsubscribeEmergencyLogs();
+        unsubscribeEmergencyLogs = null;
+      }
     };
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -374,6 +437,17 @@ export default function App() {
         setThreatReports([]);
         setNotificationSettings(null);
         setNotificationLogs([]);
+        setEmergencySettings(null);
+        setEmergencyLogs([]);
+        setEmergencyProviders(null);
+        setEmergencyModalState({
+          isOpen: false,
+          detection: null,
+          initialChannel: 'email',
+          pendingLogId: null,
+          isSending: false,
+          lastOutcome: null,
+        });
         setCurrentResult(null);
         setLatestUrlScan(null);
         setDigestModalState({ isOpen: false, triggerType: 'manual_now' });
@@ -402,6 +476,14 @@ export default function App() {
         }
 
         if (!isMounted) return;
+
+        void fetchEmergencyAlertProviders()
+          .then((status) => {
+            if (isMounted) setEmergencyProviders(status);
+          })
+          .catch(() => {
+            // Non-blocking provider status probe
+          });
 
         unsubscribeHistory = subscribeToUserAnalyses(
           firebaseUser.uid,
@@ -447,6 +529,28 @@ export default function App() {
           (reports) => {
             if (!isMounted) return;
             setThreatReports(reports);
+          },
+          (err) => {
+            if (isMounted) setAsyncError(err);
+          }
+        );
+
+        unsubscribeEmergencySettings = subscribeToEmergencyAlertSettings(
+          firebaseUser.uid,
+          (settings) => {
+            if (!isMounted) return;
+            setEmergencySettings(settings);
+          },
+          (err) => {
+            if (isMounted) setAsyncError(err);
+          }
+        );
+
+        unsubscribeEmergencyLogs = subscribeToEmergencyAlertLogs(
+          firebaseUser.uid,
+          (logs) => {
+            if (!isMounted) return;
+            setEmergencyLogs(logs);
           },
           (err) => {
             if (isMounted) setAsyncError(err);
@@ -631,6 +735,269 @@ export default function App() {
     }
   };
 
+  // Emergency Contact & Email Alerts handlers (Manual-first, auto only if explicitly enabled)
+  const handleSaveEmergencySettings = async (next: EmergencyAlertSettings) => {
+    if (!user) return;
+    await saveEmergencyAlertSettings(user.uid, next);
+  };
+
+  const handleOpenEmergencyAlertModal = async (
+    detection: EmergencyDetectionContext,
+    initialChannel: EmergencyAlertChannel
+  ) => {
+    if (!user || !activeEmergencySettings) return;
+    const preview = composeEmergencyAlertPreview(detection, activeEmergencySettings);
+    const wantsSms =
+      initialChannel === 'emergency_contact' || initialChannel === 'both';
+    const wantsEmail = initialChannel === 'email' || initialChannel === 'both';
+
+    let pendingLogId: string | null = null;
+    try {
+      const created = await createEmergencyAlertLog(user.uid, {
+        createdAtIso: new Date().toISOString(),
+        detectionId: detection.detectionId,
+        channelType: detection.channelType,
+        senderOrCaller: detection.senderOrCaller,
+        detectionResult: detection.detectionResult,
+        confidenceScore: detection.confidenceScore,
+        spamScore: detection.spamScore,
+        reason: detection.reason,
+        requestedChannels: initialChannel,
+        smsStatus: wantsSms ? 'awaiting_confirmation' : 'not_requested',
+        smsTargetMasked: activeEmergencySettings.contactPhoneVerified
+          ? maskPhoneNumber(activeEmergencySettings.contactPhone)
+          : '',
+        smsError: '',
+        emailStatus: wantsEmail ? 'awaiting_confirmation' : 'not_requested',
+        emailTarget: activeEmergencySettings.alertEmailVerified
+          ? activeEmergencySettings.alertEmail
+          : '',
+        emailError: '',
+        emailSubject: preview.subject,
+        triggeredBy: 'manual',
+      });
+      pendingLogId = created.id;
+    } catch {
+      // Non-blocking audit draft
+    }
+
+    setEmergencyModalState({
+      isOpen: true,
+      detection,
+      initialChannel,
+      pendingLogId,
+      isSending: false,
+      lastOutcome: null,
+    });
+  };
+
+  const handleConfirmSendEmergencyAlert = async (params: {
+    channels: EmergencyAlertChannel;
+    customSubject: string;
+    customTextBody: string;
+  }) => {
+    if (!user || !activeEmergencySettings || !emergencyModalState.detection) return;
+    const detection = emergencyModalState.detection;
+    const wantsSms =
+      params.channels === 'emergency_contact' || params.channels === 'both';
+    const wantsEmail =
+      params.channels === 'email' || params.channels === 'both';
+
+    setEmergencyModalState((prev) => ({ ...prev, isSending: true }));
+    try {
+      const dispatchRes = await dispatchEmergencyAlert({
+        channels: params.channels,
+        detection,
+        settings: activeEmergencySettings,
+        customEmailSubject: params.customSubject,
+        customEmailTextBody: params.customTextBody,
+      });
+
+      const nextSmsStatus = wantsSms ? dispatchRes.smsStatus : 'not_requested';
+      const nextEmailStatus = wantsEmail ? dispatchRes.emailStatus : 'not_requested';
+
+      let finalLog: EmergencyAlertLog;
+      if (emergencyModalState.pendingLogId) {
+        await updateEmergencyAlertLogStatus(user.uid, emergencyModalState.pendingLogId, {
+          smsStatus: nextSmsStatus,
+          smsError: dispatchRes.smsError,
+          emailStatus: nextEmailStatus,
+          emailError: dispatchRes.emailError,
+          emailSubject: params.customSubject,
+        });
+        finalLog = {
+          id: emergencyModalState.pendingLogId,
+          userId: user.uid,
+          createdAtIso: new Date().toISOString(),
+          detectionId: detection.detectionId,
+          channelType: detection.channelType,
+          senderOrCaller: detection.senderOrCaller,
+          detectionResult: detection.detectionResult,
+          confidenceScore: detection.confidenceScore,
+          spamScore: detection.spamScore,
+          reason: detection.reason,
+          requestedChannels: params.channels,
+          smsStatus: nextSmsStatus,
+          smsTargetMasked: activeEmergencySettings.contactPhoneVerified
+            ? maskPhoneNumber(activeEmergencySettings.contactPhone)
+            : '',
+          smsError: dispatchRes.smsError,
+          emailStatus: nextEmailStatus,
+          emailTarget: activeEmergencySettings.alertEmailVerified
+            ? activeEmergencySettings.alertEmail
+            : '',
+          emailError: dispatchRes.emailError,
+          emailSubject: params.customSubject,
+          triggeredBy: 'manual',
+        };
+      } else {
+        finalLog = await createEmergencyAlertLog(user.uid, {
+          createdAtIso: new Date().toISOString(),
+          detectionId: detection.detectionId,
+          channelType: detection.channelType,
+          senderOrCaller: detection.senderOrCaller,
+          detectionResult: detection.detectionResult,
+          confidenceScore: detection.confidenceScore,
+          spamScore: detection.spamScore,
+          reason: detection.reason,
+          requestedChannels: params.channels,
+          smsStatus: nextSmsStatus,
+          smsTargetMasked: activeEmergencySettings.contactPhoneVerified
+            ? maskPhoneNumber(activeEmergencySettings.contactPhone)
+            : '',
+          smsError: dispatchRes.smsError,
+          emailStatus: nextEmailStatus,
+          emailTarget: activeEmergencySettings.alertEmailVerified
+            ? activeEmergencySettings.alertEmail
+            : '',
+          emailError: dispatchRes.emailError,
+          emailSubject: params.customSubject,
+          triggeredBy: 'manual',
+        });
+      }
+
+      setEmergencyModalState((prev) => ({
+        ...prev,
+        isSending: false,
+        lastOutcome: {
+          log: finalLog,
+          mobileSmsLaunchUri: dispatchRes.mobileSmsLaunchUri || undefined,
+        },
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to deliver emergency alert.';
+      if (emergencyModalState.pendingLogId) {
+        await updateEmergencyAlertLogStatus(user.uid, emergencyModalState.pendingLogId, {
+          smsStatus: wantsSms ? 'failed' : 'not_requested',
+          smsError: wantsSms ? msg : '',
+          emailStatus: wantsEmail ? 'failed' : 'not_requested',
+          emailError: wantsEmail ? msg : '',
+          emailSubject: params.customSubject,
+        }).catch(() => {});
+      }
+      setEmergencyModalState((prev) => ({
+        ...prev,
+        isSending: false,
+        lastOutcome: {
+          log: {
+            id: prev.pendingLogId || `err-${Date.now()}`,
+            userId: user.uid,
+            createdAtIso: new Date().toISOString(),
+            detectionId: detection.detectionId,
+            channelType: detection.channelType,
+            senderOrCaller: detection.senderOrCaller,
+            detectionResult: detection.detectionResult,
+            confidenceScore: detection.confidenceScore,
+            spamScore: detection.spamScore,
+            reason: detection.reason,
+            requestedChannels: params.channels,
+            smsStatus: wantsSms ? 'failed' : 'not_requested',
+            smsTargetMasked: activeEmergencySettings.contactPhoneVerified
+              ? maskPhoneNumber(activeEmergencySettings.contactPhone)
+              : '',
+            smsError: wantsSms ? msg : '',
+            emailStatus: wantsEmail ? 'failed' : 'not_requested',
+            emailTarget: activeEmergencySettings.alertEmailVerified
+              ? activeEmergencySettings.alertEmail
+              : '',
+            emailError: wantsEmail ? msg : '',
+            emailSubject: params.customSubject,
+            triggeredBy: 'manual',
+          },
+        },
+      }));
+    }
+  };
+
+  const maybeTriggerOptInAutoAlert = async (prediction: PredictionResult) => {
+    if (!user || !activeEmergencySettings) return;
+    // Strict safety rule: never send automatically unless explicitly enabled by user
+    if (
+      !activeEmergencySettings.alertsEnabled ||
+      !activeEmergencySettings.autoAlertEnabled ||
+      prediction.prediction !== 'SPAM' ||
+      prediction.confidence < activeEmergencySettings.autoAlertMinConfidence
+    ) {
+      return;
+    }
+
+    const chosenChannel: EmergencyAlertChannel =
+      activeEmergencySettings.defaultAlertChannel === 'ask_each_time'
+        ? activeEmergencySettings.alertEmailVerified
+          ? 'email'
+          : 'emergency_contact'
+        : activeEmergencySettings.defaultAlertChannel;
+
+    const wantsSms =
+      chosenChannel === 'emergency_contact' || chosenChannel === 'both';
+    const wantsEmail = chosenChannel === 'email' || chosenChannel === 'both';
+
+    if (wantsSms && !activeEmergencySettings.contactPhoneVerified) return;
+    if (wantsEmail && !activeEmergencySettings.alertEmailVerified) return;
+
+    const detection = buildEmergencyContextFromPrediction(prediction);
+    const preview = composeEmergencyAlertPreview(detection, activeEmergencySettings);
+    try {
+      const res = await dispatchEmergencyAlert({
+        channels: chosenChannel,
+        detection,
+        settings: activeEmergencySettings,
+        customEmailSubject: preview.subject,
+        customEmailTextBody: preview.textBody,
+      });
+      await createEmergencyAlertLog(user.uid, {
+        createdAtIso: new Date().toISOString(),
+        detectionId: detection.detectionId,
+        channelType: detection.channelType,
+        senderOrCaller: detection.senderOrCaller,
+        detectionResult: detection.detectionResult,
+        confidenceScore: detection.confidenceScore,
+        spamScore: detection.spamScore,
+        reason: detection.reason,
+        requestedChannels: chosenChannel,
+        smsStatus: wantsSms ? res.smsStatus : 'not_requested',
+        smsTargetMasked: activeEmergencySettings.contactPhoneVerified
+          ? maskPhoneNumber(activeEmergencySettings.contactPhone)
+          : '',
+        smsError: res.smsError,
+        emailStatus: wantsEmail ? res.emailStatus : 'not_requested',
+        emailTarget: activeEmergencySettings.alertEmailVerified
+          ? activeEmergencySettings.alertEmail
+          : '',
+        emailError: res.emailError,
+        emailSubject: preview.subject,
+        triggeredBy: 'auto_enabled',
+      });
+      setToast({
+        id: `auto-alert-${Date.now()}`,
+        title: 'Auto-Alert Triggered (User Opt-In Active)',
+        description: `High-confidence threat (${prediction.confidence}%) processed via ${chosenChannel.replace('_', ' ')}.`,
+      });
+    } catch {
+      // Do not break primary email scan UX on optional auto-alert error
+    }
+  };
+
   // Perform Analysis and persist to Firestore
   const handleAnalyze = async (
     request: EmailAnalysisRequest,
@@ -643,6 +1010,7 @@ export default function App() {
       const result = await analyzeEmail(request, activeThreshold);
       const saved = await saveAnalysisToFirestore(user.uid, result);
       setCurrentResult(saved);
+      void maybeTriggerOptInAutoAlert(saved);
     } catch (err) {
       setAsyncError(err instanceof Error ? err : new Error(String(err)));
     } finally {
@@ -1105,6 +1473,17 @@ export default function App() {
                   onInspectUrl={handleInspectUrl}
                   onAskAiAboutScan={handleAskAiAboutEmail}
                   onReportThreat={handleReportEmailThreat}
+                  onRequestEmergencyAlert={(prediction, channel) =>
+                    void handleOpenEmergencyAlertModal(
+                      buildEmergencyContextFromPrediction(prediction),
+                      channel
+                    )
+                  }
+                  latestEmergencyLog={
+                    currentResult
+                      ? emergencyLogs.find((l) => l.detectionId === currentResult.id) || null
+                      : null
+                  }
                   onDownloadSuccess={handleDownloadSuccess}
                 />
               )}
@@ -1188,6 +1567,32 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'emergency_alerts' && activeEmergencySettings && (
+                <EmergencyAlertsView
+                  settings={activeEmergencySettings}
+                  logs={emergencyLogs}
+                  providers={emergencyProviders}
+                  hasGmailToken={hasGmailToken}
+                  isConnectingGmail={isConnectingGmail}
+                  onSaveSettings={handleSaveEmergencySettings}
+                  onConnectGmail={handleConnectGmail}
+                  onRequestAlert={(detection, channel) =>
+                    void handleOpenEmergencyAlertModal(detection, channel)
+                  }
+                  onDeleteLog={async (logId) => {
+                    if (user) await deleteEmergencyAlertLog(user.uid, logId);
+                  }}
+                  onClearLogs={async () => {
+                    if (user) {
+                      await clearEmergencyAlertLogs(
+                        user.uid,
+                        emergencyLogs.map((l) => l.id)
+                      );
+                    }
+                  }}
+                />
+              )}
+
               {activeTab === 'settings' && (
                 <SettingsView
                   theme={theme}
@@ -1202,6 +1607,8 @@ export default function App() {
                   onUpdateNotificationSettings={handleUpdateNotificationSettings}
                   onConnectGmail={handleConnectGmail}
                   onOpenDigestSendModal={handleOpenDigestSendModal}
+                  emergencyAlertSettings={activeEmergencySettings}
+                  onOpenEmergencyAlerts={() => setActiveTab('emergency_alerts')}
                 />
               )}
             </>
@@ -1246,6 +1653,30 @@ export default function App() {
           triggerType={digestModalState.triggerType}
           evaluation={digestEvaluation}
           composedEmail={composedDigestEmail}
+        />
+      )}
+
+      {activeEmergencySettings && (
+        <EmergencyAlertPreviewModal
+          isOpen={emergencyModalState.isOpen}
+          detection={emergencyModalState.detection}
+          initialChannel={emergencyModalState.initialChannel}
+          settings={activeEmergencySettings}
+          providers={emergencyProviders}
+          hasGmailToken={hasGmailToken}
+          isConnectingGmail={isConnectingGmail}
+          isSending={emergencyModalState.isSending}
+          lastOutcome={emergencyModalState.lastOutcome}
+          onConnectGmail={handleConnectGmail}
+          onConfirmSend={handleConfirmSendEmergencyAlert}
+          onClose={() =>
+            setEmergencyModalState((prev) => ({
+              ...prev,
+              isOpen: false,
+              lastOutcome: null,
+            }))
+          }
+          onOpenSetup={() => setActiveTab('emergency_alerts')}
         />
       )}
 

@@ -206,6 +206,85 @@ service cloud.firestore {
         && data.serverUpdatedAt is timestamp;
     }
 
+    function isValidEmergencyAlertSettings(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'alertsEnabled', 'autoAlertEnabled', 'autoAlertMinConfidence',
+          'defaultAlertChannel', 'includeMessageExcerpt', 'dataAccessConsentGranted',
+          'dataAccessConsentAt', 'contactName', 'contactPhone', 'contactPhoneVerified',
+          'contactPhoneVerifiedAt', 'alertEmail', 'alertEmailVerified',
+          'alertEmailVerifiedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'alertsEnabled', 'autoAlertEnabled', 'autoAlertMinConfidence',
+          'defaultAlertChannel', 'includeMessageExcerpt', 'dataAccessConsentGranted',
+          'dataAccessConsentAt', 'contactName', 'contactPhone', 'contactPhoneVerified',
+          'contactPhoneVerifiedAt', 'alertEmail', 'alertEmailVerified',
+          'alertEmailVerifiedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.alertsEnabled is bool
+        && data.autoAlertEnabled is bool
+        && data.autoAlertMinConfidence is number && data.autoAlertMinConfidence >= 50 && data.autoAlertMinConfidence <= 100
+        && data.defaultAlertChannel in ['ask_each_time', 'emergency_contact', 'email', 'both']
+        && data.includeMessageExcerpt is bool
+        && data.dataAccessConsentGranted is bool
+        && data.dataAccessConsentAt is string && data.dataAccessConsentAt.size() <= 64
+        && data.contactName is string && data.contactName.size() <= 100
+        && data.contactPhone is string && data.contactPhone.size() <= 32
+        && data.contactPhoneVerified is bool
+        && data.contactPhoneVerifiedAt is string && data.contactPhoneVerifiedAt.size() <= 64
+        && ((data.contactPhone == '' && data.contactPhoneVerified == false)
+          || (data.contactPhone.size() >= 7 && data.contactPhoneVerified == true))
+        && data.alertEmail is string && data.alertEmail.size() <= 254
+        && data.alertEmailVerified is bool
+        && data.alertEmailVerifiedAt is string && data.alertEmailVerifiedAt.size() <= 64
+        && ((data.alertEmail == '' && data.alertEmailVerified == false)
+          || (data.alertEmail.size() >= 5 && data.alertEmailVerified == true))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyAlertLog(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'createdAtIso', 'detectionId', 'channelType',
+          'senderOrCaller', 'detectionResult', 'confidenceScore', 'spamScore',
+          'reason', 'requestedChannels', 'smsStatus', 'smsTargetMasked', 'smsError',
+          'emailStatus', 'emailTarget', 'emailError', 'emailSubject', 'triggeredBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'createdAtIso', 'detectionId', 'channelType',
+          'senderOrCaller', 'detectionResult', 'confidenceScore', 'spamScore',
+          'reason', 'requestedChannels', 'smsStatus', 'smsTargetMasked', 'smsError',
+          'emailStatus', 'emailTarget', 'emailError', 'emailSubject', 'triggeredBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 64
+        && data.detectionId is string && data.detectionId.size() <= 128
+        && data.channelType in ['email', 'sms', 'call', 'url']
+        && data.senderOrCaller is string && data.senderOrCaller.size() >= 1 && data.senderOrCaller.size() <= 200
+        && data.detectionResult is string && data.detectionResult.size() >= 1 && data.detectionResult.size() <= 64
+        && data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100
+        && data.spamScore is number && data.spamScore >= 0 && data.spamScore <= 100
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 400
+        && data.requestedChannels in ['emergency_contact', 'email', 'both']
+        && data.smsStatus in ['not_requested', 'awaiting_confirmation', 'sent', 'failed']
+        && data.smsTargetMasked is string && data.smsTargetMasked.size() <= 64
+        && data.smsError is string && data.smsError.size() <= 300
+        && data.emailStatus in ['not_requested', 'awaiting_confirmation', 'sent', 'failed']
+        && data.emailTarget is string && data.emailTarget.size() <= 254
+        && data.emailError is string && data.emailError.size() <= 300
+        && data.emailSubject is string && data.emailSubject.size() <= 240
+        && data.triggeredBy in ['manual', 'auto_enabled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       // Strictly owner-only read (contains user email PII); no list allowed
@@ -341,6 +420,73 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedAt', 'serverUpdatedAt']);
 
         allow delete: if isVerified() && isValidId(userId) && isValidId(reportId) && isOwner(userId);
+      }
+
+      match /emergencyAlertSettings/{settingId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(settingId)
+          && isOwner(userId)
+          && isValidEmergencyAlertSettings(incoming())
+          && incoming().id == settingId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(settingId)
+          && isOwner(userId)
+          && isValidEmergencyAlertSettings(incoming())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'alertsEnabled', 'autoAlertEnabled', 'autoAlertMinConfidence',
+            'defaultAlertChannel', 'includeMessageExcerpt',
+            'dataAccessConsentGranted', 'dataAccessConsentAt',
+            'contactName', 'contactPhone', 'contactPhoneVerified', 'contactPhoneVerifiedAt',
+            'alertEmail', 'alertEmailVerified', 'alertEmailVerifiedAt', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+      }
+
+      match /emergencyAlertLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && isValidEmergencyAlertLog(incoming())
+          && incoming().id == logId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && isValidEmergencyAlertLog(incoming())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAtIso == existing().createdAtIso
+          && incoming().detectionId == existing().detectionId
+          && incoming().senderOrCaller == existing().senderOrCaller
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'smsStatus', 'smsError', 'emailStatus', 'emailError', 'emailSubject', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(logId) && isOwner(userId);
       }
     }
   }

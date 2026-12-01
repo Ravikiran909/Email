@@ -419,6 +419,224 @@
         "gmailMessageId",
         "createdAt"
       ]
+    },
+    "EmergencyAlertSettings": {
+      "title": "EmergencyAlertSettings",
+      "description": "Per-user verified emergency contact, verified alert email, privacy consent, and auto-alert opt-in settings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "alertsEnabled": {
+          "type": "boolean"
+        },
+        "autoAlertEnabled": {
+          "type": "boolean"
+        },
+        "autoAlertMinConfidence": {
+          "type": "number"
+        },
+        "defaultAlertChannel": {
+          "type": "string",
+          "enum": ["ask_each_time", "emergency_contact", "email", "both"],
+          "maxLength": 32
+        },
+        "includeMessageExcerpt": {
+          "type": "boolean"
+        },
+        "dataAccessConsentGranted": {
+          "type": "boolean"
+        },
+        "dataAccessConsentAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "contactName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "contactPhoneVerified": {
+          "type": "boolean"
+        },
+        "contactPhoneVerifiedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "alertEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "alertEmailVerified": {
+          "type": "boolean"
+        },
+        "alertEmailVerifiedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "alertsEnabled",
+        "autoAlertEnabled",
+        "autoAlertMinConfidence",
+        "defaultAlertChannel",
+        "includeMessageExcerpt",
+        "dataAccessConsentGranted",
+        "dataAccessConsentAt",
+        "contactName",
+        "contactPhone",
+        "contactPhoneVerified",
+        "contactPhoneVerifiedAt",
+        "alertEmail",
+        "alertEmailVerified",
+        "alertEmailVerifiedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmergencyAlertLog": {
+      "title": "EmergencyAlertLog",
+      "description": "Audit log of emergency contact and email spam warnings dispatched or awaiting confirmation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "createdAtIso": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "detectionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "channelType": {
+          "type": "string",
+          "enum": ["email", "sms", "call", "url"],
+          "maxLength": 16
+        },
+        "senderOrCaller": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "detectionResult": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "confidenceScore": {
+          "type": "number"
+        },
+        "spamScore": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "requestedChannels": {
+          "type": "string",
+          "enum": ["emergency_contact", "email", "both"],
+          "maxLength": 32
+        },
+        "smsStatus": {
+          "type": "string",
+          "enum": ["not_requested", "awaiting_confirmation", "sent", "failed"],
+          "maxLength": 32
+        },
+        "smsTargetMasked": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "smsError": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "emailStatus": {
+          "type": "string",
+          "enum": ["not_requested", "awaiting_confirmation", "sent", "failed"],
+          "maxLength": 32
+        },
+        "emailTarget": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "emailError": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "emailSubject": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "triggeredBy": {
+          "type": "string",
+          "enum": ["manual", "auto_enabled"],
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "createdAtIso",
+        "detectionId",
+        "channelType",
+        "senderOrCaller",
+        "detectionResult",
+        "confidenceScore",
+        "spamScore",
+        "reason",
+        "requestedChannels",
+        "smsStatus",
+        "smsTargetMasked",
+        "smsError",
+        "emailStatus",
+        "emailTarget",
+        "emailError",
+        "emailSubject",
+        "triggeredBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -451,6 +669,18 @@
         "$ref": "#/entities/ThreatReport"
       },
       "description": "Per-user threat submissions with automated heuristic pre-validation and moderation state."
+    },
+    "/users/{userId}/emergencyAlertSettings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/EmergencyAlertSettings"
+      },
+      "description": "Per-user verified emergency contact, alert email, privacy consent, and alert automation settings."
+    },
+    "/users/{userId}/emergencyAlertLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/EmergencyAlertLog"
+      },
+      "description": "Per-user emergency alert delivery audit history and status tracking."
     }
   }
 }

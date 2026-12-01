@@ -33,8 +33,20 @@ import {
   Flag,
   Download,
   ArrowUpRight,
+  Phone,
+  Mail,
+  Send,
+  CheckCircle2,
+  XCircle,
+  Clock,
 } from 'lucide-react';
-import { PredictionResult, SampleEmail, ThreatModuleId } from '../types';
+import {
+  EmergencyAlertChannel,
+  EmergencyAlertLog,
+  PredictionResult,
+  SampleEmail,
+  ThreatModuleId,
+} from '../types';
 import { SAMPLE_EMAILS } from '../data/sampleEmails';
 import {
   deriveConfidenceAssessment,
@@ -55,6 +67,11 @@ interface EmailAnalyzerProps {
   onInspectUrl?: (url: string) => void;
   onAskAiAboutScan?: (prediction: PredictionResult) => void;
   onReportThreat?: (prediction: PredictionResult) => void;
+  onRequestEmergencyAlert?: (
+    prediction: PredictionResult,
+    channel: EmergencyAlertChannel
+  ) => void;
+  latestEmergencyLog?: EmergencyAlertLog | null;
   onDownloadSuccess?: (info: {
     format: 'CSV' | 'JSON' | 'PDF';
     filename: string;
@@ -71,6 +88,8 @@ export const EmailAnalyzer: React.FC<EmailAnalyzerProps> = ({
   onInspectUrl,
   onAskAiAboutScan,
   onReportThreat,
+  onRequestEmergencyAlert,
+  latestEmergencyLog,
   onDownloadSuccess,
 }) => {
   const [subject, setSubject] = useState('');
@@ -568,6 +587,79 @@ Subject: ${enriched.inputSnapshot?.subject || '(No Subject)'}`;
 
                 {/* Body Sections */}
                 <div className="p-5 sm:p-6 space-y-5">
+                  {/* Emergency Contact & Email Alert Choice on Likely Spam */}
+                  {effectiveIsSpam && onRequestEmergencyAlert && (
+                    <div
+                      role="region"
+                      aria-label="Emergency contact and email alert options"
+                      className="p-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/35 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="text-xs text-rose-900 dark:text-rose-200">
+                          <span className="font-bold">
+                            Warning: {classificationLabel} detected ({confidenceAssessment.score}% confidence).
+                          </span>{' '}
+                          Choose whether to notify your emergency contact, send an alert email, or both.
+                        </div>
+                        {latestEmergencyLog && latestEmergencyLog.detectionId === enrichedResult.id && (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                            {latestEmergencyLog.smsStatus !== 'not_requested' && (
+                              <span className="inline-flex items-center gap-1">
+                                {latestEmergencyLog.smsStatus === 'sent' ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : latestEmergencyLog.smsStatus === 'failed' ? (
+                                  <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                ) : (
+                                  <Clock className="w-3.5 h-3.5 text-amber-600" />
+                                )}
+                                <span>SMS: {latestEmergencyLog.smsStatus.replace('_', ' ')}</span>
+                              </span>
+                            )}
+                            {latestEmergencyLog.emailStatus !== 'not_requested' && (
+                              <span className="inline-flex items-center gap-1">
+                                {latestEmergencyLog.emailStatus === 'sent' ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : latestEmergencyLog.emailStatus === 'failed' ? (
+                                  <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                ) : (
+                                  <Clock className="w-3.5 h-3.5 text-amber-600" />
+                                )}
+                                <span>Email: {latestEmergencyLog.emailStatus.replace('_', ' ')}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onRequestEmergencyAlert(enrichedResult, 'emergency_contact')}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/60 cursor-pointer"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>Alert Emergency Contact</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestEmergencyAlert(enrichedResult, 'email')}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/60 cursor-pointer"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>Send Email Notification</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestEmergencyAlert(enrichedResult, 'both')}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Alert Both</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Threat Score Bar + Categories */}
                   <div>
                     <div className="flex items-baseline justify-between mb-2">

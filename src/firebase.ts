@@ -28,6 +28,10 @@ import firebaseConfig from '../firebase-applet-config.json';
 import {
   DailyDigestTriggerType,
   DailyNotificationSettings,
+  EmergencyAlertChannel,
+  EmergencyAlertLog,
+  EmergencyAlertSettings,
+  EmergencyDeliveryStatus,
   NotificationLogEntry,
   NotificationTriggerMode,
   PredictionResult,
@@ -38,6 +42,7 @@ import {
   ThreatReportStatus,
 } from './types';
 import { createDefaultNotificationSettings } from './services/dailyDigestService';
+import { createDefaultEmergencyAlertSettings } from './services/emergencyAlertService';
 import { runSpamAnalysis } from './services/spamAnalysisService';
 import { analyzeUrl } from './services/urlAnalysisService';
 
@@ -959,3 +964,329 @@ export async function deleteThreatReportFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// --- Emergency Contact & Email Alert Settings & Delivery History ---
+function normalizeDeliveryStatus(val: unknown): EmergencyDeliveryStatus {
+  if (val === 'awaiting_confirmation' || val === 'sent' || val === 'failed') {
+    return val;
+  }
+  return 'not_requested';
+}
+
+function normalizeDefaultChannel(
+  val: unknown
+): EmergencyAlertSettings['defaultAlertChannel'] {
+  if (val === 'emergency_contact' || val === 'email' || val === 'both') {
+    return val;
+  }
+  return 'ask_each_time';
+}
+
+export function subscribeToEmergencyAlertSettings(
+  userId: string,
+  onData: (settings: EmergencyAlertSettings) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${userId}/emergencyAlertSettings/emergencyConfig`;
+  const settingsRef = doc(db, 'users', userId, 'emergencyAlertSettings', 'emergencyConfig');
+
+  return onSnapshot(
+    settingsRef,
+    (docSnap) => {
+      if (!docSnap.exists()) {
+        onData(createDefaultEmergencyAlertSettings(userId));
+        return;
+      }
+      const data = docSnap.data();
+      const contactPhone = String(data.contactPhone || '').slice(0, 32);
+      const contactPhoneVerified = Boolean(data.contactPhoneVerified) && contactPhone.length >= 7;
+      const alertEmail = String(data.alertEmail || '').slice(0, 254);
+      const alertEmailVerified = Boolean(data.alertEmailVerified) && alertEmail.length >= 5;
+
+      onData({
+        id: 'emergencyConfig',
+        userId: String(data.userId || userId),
+        alertsEnabled: data.alertsEnabled !== false,
+        autoAlertEnabled: Boolean(data.autoAlertEnabled),
+        autoAlertMinConfidence: Math.round(
+          clamp(Number(data.autoAlertMinConfidence ?? 80), 50, 100)
+        ),
+        defaultAlertChannel: normalizeDefaultChannel(data.defaultAlertChannel),
+        includeMessageExcerpt: Boolean(data.includeMessageExcerpt),
+        dataAccessConsentGranted: Boolean(data.dataAccessConsentGranted),
+        dataAccessConsentAt: String(data.dataAccessConsentAt || '').slice(0, 64),
+        contactName: String(data.contactName || '').slice(0, 100),
+        contactPhone: contactPhoneVerified ? contactPhone : '',
+        contactPhoneVerified,
+        contactPhoneVerifiedAt: contactPhoneVerified
+          ? String(data.contactPhoneVerifiedAt || '').slice(0, 64)
+          : '',
+        alertEmail: alertEmailVerified ? alertEmail : '',
+        alertEmailVerified,
+        alertEmailVerifiedAt: alertEmailVerified
+          ? String(data.alertEmailVerifiedAt || '').slice(0, 64)
+          : '',
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrappedError) {
+        if (onError && wrappedError instanceof Error) {
+          onError(wrappedError);
+        } else {
+          throw wrappedError;
+        }
+      }
+    }
+  );
+}
+
+export async function saveEmergencyAlertSettings(
+  userId: string,
+  settings: EmergencyAlertSettings
+): Promise<void> {
+  const path = `users/${userId}/emergencyAlertSettings/emergencyConfig`;
+  const settingsRef = doc(db, 'users', userId, 'emergencyAlertSettings', 'emergencyConfig');
+  const safeUserId = sanitizeId(userId);
+
+  const rawPhone = clampString(settings.contactPhone.trim(), 32, '');
+  const phoneVerified = Boolean(settings.contactPhoneVerified) && rawPhone.length >= 7;
+  const rawEmail = clampString(settings.alertEmail.trim().toLowerCase(), 254, '');
+  const emailVerified = Boolean(settings.alertEmailVerified) && rawEmail.length >= 5;
+
+  const mutableFields = {
+    alertsEnabled: Boolean(settings.alertsEnabled),
+    autoAlertEnabled: Boolean(settings.autoAlertEnabled),
+    autoAlertMinConfidence: Math.round(clamp(settings.autoAlertMinConfidence, 50, 100)),
+    defaultAlertChannel: normalizeDefaultChannel(settings.defaultAlertChannel),
+    includeMessageExcerpt: Boolean(settings.includeMessageExcerpt),
+    dataAccessConsentGranted: Boolean(settings.dataAccessConsentGranted),
+    dataAccessConsentAt: settings.dataAccessConsentGranted
+      ? clampString(settings.dataAccessConsentAt || new Date().toISOString(), 64, '')
+      : '',
+    contactName: phoneVerified ? clampString(settings.contactName.trim(), 100, '') : '',
+    contactPhone: phoneVerified ? rawPhone : '',
+    contactPhoneVerified: phoneVerified,
+    contactPhoneVerifiedAt: phoneVerified
+      ? clampString(settings.contactPhoneVerifiedAt || new Date().toISOString(), 64, '')
+      : '',
+    alertEmail: emailVerified ? rawEmail : '',
+    alertEmailVerified: emailVerified,
+    alertEmailVerifiedAt: emailVerified
+      ? clampString(settings.alertEmailVerifiedAt || new Date().toISOString(), 64, '')
+      : '',
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const existingSnap = await getDoc(settingsRef);
+    if (existingSnap.exists()) {
+      await updateDoc(settingsRef, mutableFields);
+    } else {
+      await setDoc(settingsRef, {
+        id: 'emergencyConfig',
+        userId: safeUserId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToEmergencyAlertLogs(
+  userId: string,
+  onData: (logs: EmergencyAlertLog[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${userId}/emergencyAlertLogs`;
+  const logsQuery = query(
+    collection(db, 'users', userId, 'emergencyAlertLogs'),
+    where('userId', '==', userId)
+  );
+
+  return onSnapshot(
+    logsQuery,
+    (snapshot) => {
+      const logs: EmergencyAlertLog[] = snapshot.docs
+        .map((docSnap) => {
+          const data = docSnap.data();
+          const requestedChannels: EmergencyAlertChannel =
+            data.requestedChannels === 'emergency_contact' ||
+            data.requestedChannels === 'email' ||
+            data.requestedChannels === 'both'
+              ? data.requestedChannels
+              : 'email';
+          const channelType: EmergencyAlertLog['channelType'] =
+            data.channelType === 'sms' ||
+            data.channelType === 'call' ||
+            data.channelType === 'url'
+              ? data.channelType
+              : 'email';
+          const triggeredBy: EmergencyAlertLog['triggeredBy'] =
+            data.triggeredBy === 'auto_enabled' ? 'auto_enabled' : 'manual';
+
+          return {
+            id: String(data.id || docSnap.id),
+            userId: String(data.userId || userId),
+            createdAtIso: String(data.createdAtIso || new Date().toISOString()),
+            detectionId: String(data.detectionId || ''),
+            channelType,
+            senderOrCaller: String(data.senderOrCaller || '(Unspecified)'),
+            detectionResult: String(data.detectionResult || 'Suspicious'),
+            confidenceScore: Number(data.confidenceScore ?? 0),
+            spamScore: Number(data.spamScore ?? 0),
+            reason: String(data.reason || ''),
+            requestedChannels,
+            smsStatus: normalizeDeliveryStatus(data.smsStatus),
+            smsTargetMasked: String(data.smsTargetMasked || ''),
+            smsError: String(data.smsError || ''),
+            emailStatus: normalizeDeliveryStatus(data.emailStatus),
+            emailTarget: String(data.emailTarget || ''),
+            emailError: String(data.emailError || ''),
+            emailSubject: String(data.emailSubject || ''),
+            triggeredBy,
+          };
+        })
+        .sort(
+          (a, b) =>
+            new Date(b.createdAtIso).getTime() - new Date(a.createdAtIso).getTime()
+        );
+      onData(logs);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedError) {
+        if (onError && wrappedError instanceof Error) {
+          onError(wrappedError);
+        } else {
+          throw wrappedError;
+        }
+      }
+    }
+  );
+}
+
+export async function createEmergencyAlertLog(
+  userId: string,
+  entry: Omit<EmergencyAlertLog, 'id' | 'userId'> & { id?: string }
+): Promise<EmergencyAlertLog> {
+  const safeId = sanitizeId(
+    entry.id || `ealert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  );
+  const safeUserId = sanitizeId(userId);
+  const path = `users/${userId}/emergencyAlertLogs/${safeId}`;
+
+  const payload = {
+    id: safeId,
+    userId: safeUserId,
+    createdAtIso: nonEmptyString(entry.createdAtIso, 64, new Date().toISOString()),
+    detectionId: clampString(entry.detectionId, 128, ''),
+    channelType: entry.channelType,
+    senderOrCaller: nonEmptyString(entry.senderOrCaller, 200, '(Unspecified)'),
+    detectionResult: nonEmptyString(entry.detectionResult, 64, 'Suspicious'),
+    confidenceScore: Math.round(clamp(entry.confidenceScore, 0, 100)),
+    spamScore: Math.round(clamp(entry.spamScore, 0, 100)),
+    reason: nonEmptyString(entry.reason, 400, 'Flagged by threat detection engine.'),
+    requestedChannels: entry.requestedChannels,
+    smsStatus: normalizeDeliveryStatus(entry.smsStatus),
+    smsTargetMasked: clampString(entry.smsTargetMasked, 64, ''),
+    smsError: clampString(entry.smsError, 300, ''),
+    emailStatus: normalizeDeliveryStatus(entry.emailStatus),
+    emailTarget: clampString(entry.emailTarget, 254, ''),
+    emailError: clampString(entry.emailError, 300, ''),
+    emailSubject: clampString(entry.emailSubject, 240, ''),
+    triggeredBy: entry.triggeredBy === 'auto_enabled' ? 'auto_enabled' : 'manual',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  } as const;
+
+  try {
+    await setDoc(doc(db, 'users', userId, 'emergencyAlertLogs', safeId), payload);
+    return {
+      id: payload.id,
+      userId: payload.userId,
+      createdAtIso: payload.createdAtIso,
+      detectionId: payload.detectionId,
+      channelType: payload.channelType,
+      senderOrCaller: payload.senderOrCaller,
+      detectionResult: payload.detectionResult,
+      confidenceScore: payload.confidenceScore,
+      spamScore: payload.spamScore,
+      reason: payload.reason,
+      requestedChannels: payload.requestedChannels,
+      smsStatus: payload.smsStatus,
+      smsTargetMasked: payload.smsTargetMasked,
+      smsError: payload.smsError,
+      emailStatus: payload.emailStatus,
+      emailTarget: payload.emailTarget,
+      emailError: payload.emailError,
+      emailSubject: payload.emailSubject,
+      triggeredBy: payload.triggeredBy,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateEmergencyAlertLogStatus(
+  userId: string,
+  logId: string,
+  patch: {
+    smsStatus: EmergencyDeliveryStatus;
+    smsError: string;
+    emailStatus: EmergencyDeliveryStatus;
+    emailError: string;
+    emailSubject: string;
+  }
+): Promise<void> {
+  const path = `users/${userId}/emergencyAlertLogs/${logId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'emergencyAlertLogs', logId), {
+      smsStatus: normalizeDeliveryStatus(patch.smsStatus),
+      smsError: clampString(patch.smsError, 300, ''),
+      emailStatus: normalizeDeliveryStatus(patch.emailStatus),
+      emailError: clampString(patch.emailError, 300, ''),
+      emailSubject: clampString(patch.emailSubject, 240, ''),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteEmergencyAlertLog(
+  userId: string,
+  logId: string
+): Promise<void> {
+  const path = `users/${userId}/emergencyAlertLogs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'emergencyAlertLogs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearEmergencyAlertLogs(
+  userId: string,
+  logIds: string[]
+): Promise<void> {
+  if (logIds.length === 0) return;
+  const path = `users/${userId}/emergencyAlertLogs`;
+  try {
+    for (let i = 0; i < logIds.length; i += 450) {
+      const chunk = logIds.slice(i, i + 450);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.delete(doc(db, 'users', userId, 'emergencyAlertLogs', id));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

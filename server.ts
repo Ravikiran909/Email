@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -11,6 +13,390 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Load Firebase Project ID from applet config for strict server-side ID token verification
+let FIREBASE_PROJECT_ID = 'gen-lang-client-0594243672';
+try {
+  const cfgRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+  const parsedCfg = JSON.parse(cfgRaw) as { projectId?: string };
+  if (parsedCfg.projectId) {
+    FIREBASE_PROJECT_ID = parsedCfg.projectId;
+  }
+} catch {
+  // Fallback to default configured project ID
+}
+
+// Ephemeral HMAC key fallback when ALERT_TOKEN_SECRET is unset (server-only)
+const ALERT_HMAC_SECRET =
+  process.env.ALERT_TOKEN_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+interface AuthenticatedRequest extends Request {
+  firebaseUser?: {
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+  };
+}
+
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  if (cachedGoogleCerts && cachedGoogleCerts.expiresAt > Date.now()) {
+    return cachedGoogleCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error(`Unable to load Google public certificates (HTTP ${resp.status}).`);
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 300_000;
+  const certs = (await resp.json()) as Record<string, string>;
+  cachedGoogleCerts = {
+    certs,
+    expiresAt: Date.now() + Math.max(60_000, ttlMs),
+  };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const jsonStr = Buffer.from(segment, 'base64url').toString('utf8');
+    return JSON.parse(jsonStr) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed authorization token.');
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  }>(payloadB64);
+
+  if (!header || !payload || header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported or invalid ID token header.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Authentication session expired. Please refresh or sign in again.');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Invalid token issue timestamp.');
+  }
+  if (payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new Error('Token audience mismatch.');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+    throw new Error('Token issuer mismatch.');
+  }
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
+    throw new Error('Invalid token subject.');
+  }
+
+  const certs = await fetchGoogleSecureTokenCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Signing certificate not found for token key ID.');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signatureValid = verifier.verify(certPem, Buffer.from(signatureB64, 'base64url'));
+  if (!signatureValid) {
+    throw new Error('Invalid token signature.');
+  }
+
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : '',
+    emailVerified: Boolean(payload.email_verified),
+  };
+}
+
+async function requireFirebaseAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required. Missing Bearer ID token.' });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token || token.length > 8192) {
+    res.status(401).json({ error: 'Invalid Bearer ID token.' });
+    return;
+  }
+  try {
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified.emailVerified) {
+      res.status(403).json({ error: 'Verified email account required for alert actions.' });
+      return;
+    }
+    req.firebaseUser = verified;
+    next();
+  } catch (err) {
+    res.status(401).json({
+      error: err instanceof Error ? err.message : 'Unauthorized request.',
+    });
+  }
+}
+
+function createSignedHmacToken(payload: Record<string, unknown>): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', ALERT_HMAC_SECRET).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySignedHmacToken<T>(token: string): T | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  const expected = crypto.createHmac('sha256', ALERT_HMAC_SECRET).update(body).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  return decodeBase64UrlJson<T>(body);
+}
+
+function sanitizeSingleLineHeader(val: string, maxLen = 200): string {
+  return val.replace(/[\r\n\0]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function escapeServerHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizePhoneInput(raw: string): string {
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return '';
+  return hasPlus ? `+${digits}` : `+${digits}`;
+}
+
+function isValidEmailAddress(email: string): boolean {
+  return /^[^\s@<>()\[\]]+@[^\s@<>()\[\]]+\.[^\s@<>()\[\]]{2,}$/.test(email) && email.length <= 254;
+}
+
+function maskTarget(channel: 'phone' | 'email', target: string): string {
+  if (channel === 'phone') {
+    const clean = target.trim();
+    if (clean.length <= 4) return '••••';
+    return `${clean.slice(0, 3)}••••${clean.slice(-4)}`;
+  }
+  const [local, domain] = target.split('@');
+  if (!domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+}
+
+async function deliverEmailViaResend(params: {
+  toEmail: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+}): Promise<{ ok: boolean; provider: string; messageId?: string; error?: string }> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const fromEmail = process.env.ALERT_FROM_EMAIL?.trim() || 'CyberShield Alerts <onboarding@resend.dev>';
+  if (!apiKey) {
+    return { ok: false, provider: 'Resend', error: 'RESEND_API_KEY is not configured.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [params.toEmail],
+        subject: sanitizeSingleLineHeader(params.subject, 220),
+        text: params.textBody,
+        html: params.htmlBody,
+      }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
+    if (!resp.ok) {
+      return {
+        ok: false,
+        provider: 'Resend',
+        error: data.message || `Resend API returned HTTP ${resp.status}.`,
+      };
+    }
+    return { ok: true, provider: 'Resend', messageId: data.id || 'resend-sent' };
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'Resend',
+      error: err instanceof Error ? err.message : 'Unable to reach Resend API.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function deliverEmailViaGmailRelay(params: {
+  gmailAccessToken: string;
+  toEmail: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+}): Promise<{ ok: boolean; provider: string; messageId?: string; error?: string }> {
+  const safeTo = sanitizeSingleLineHeader(params.toEmail, 254);
+  const safeSubject = sanitizeSingleLineHeader(params.subject, 220);
+  const encodedSubject = `=?UTF-8?B?${Buffer.from(safeSubject, 'utf8').toString('base64')}?=`;
+  const boundary = `cs_alert_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const mime = [
+    `To: ${safeTo}`,
+    `Subject: ${encodedSubject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    params.textBody,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    params.htmlBody,
+    '',
+    `--${boundary}--`,
+  ].join('\r\n');
+  const raw = Buffer.from(mime, 'utf8').toString('base64url');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const resp = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.gmailAccessToken}`,
+        'Content-Type': 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify({ raw }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      id?: string;
+      error?: { message?: string };
+    };
+    if (!resp.ok) {
+      return {
+        ok: false,
+        provider: 'Gmail Server Relay',
+        error: data.error?.message || `Gmail API returned HTTP ${resp.status}.`,
+      };
+    }
+    return { ok: true, provider: 'Gmail Server Relay', messageId: data.id || 'gmail-sent' };
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'Gmail Server Relay',
+      error: err instanceof Error ? err.message : 'Unable to reach Gmail API.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function deliverSmsViaTwilio(params: {
+  toPhone: string;
+  bodyText: string;
+}): Promise<{ ok: boolean; provider: string; sid?: string; error?: string }> {
+  const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const fromPhone = process.env.TWILIO_FROM_NUMBER?.trim();
+  if (!sid || !authToken || !fromPhone) {
+    return {
+      ok: false,
+      provider: 'Twilio SMS',
+      error:
+        'Server SMS provider (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER) is not configured.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const form = new URLSearchParams({
+      To: params.toPhone,
+      From: fromPhone,
+      Body: params.bodyText.slice(0, 600),
+    });
+    const basicAuth = Buffer.from(`${sid}:${authToken}`, 'utf8').toString('base64');
+    const resp = await fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        signal: controller.signal,
+        body: form.toString(),
+      }
+    );
+    const data = (await resp.json().catch(() => ({}))) as {
+      sid?: string;
+      message?: string;
+    };
+    if (!resp.ok) {
+      return {
+        ok: false,
+        provider: 'Twilio SMS',
+        error: data.message || `Twilio API returned HTTP ${resp.status}.`,
+      };
+    }
+    return { ok: true, provider: 'Twilio SMS', sid: data.sid || 'twilio-sent' };
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'Twilio SMS',
+      error: err instanceof Error ? err.message : 'Unable to reach Twilio SMS API.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 
 // --- Rate Limiter (In-Memory Sliding Window) ---
 interface RateLimitBucket {
@@ -1461,6 +1847,471 @@ async function startServer() {
         }
         res.status(500).json({ error: errMessage });
       }
+    }
+  );
+
+  // --- Protected Emergency Contact & Email Alert API Routes ---
+  app.get(
+    '/api/emergency-alerts/providers',
+    requireFirebaseAuth,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const resendConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+      const twilioConfigured = Boolean(
+        process.env.TWILIO_ACCOUNT_SID?.trim() &&
+          process.env.TWILIO_AUTH_TOKEN?.trim() &&
+          process.env.TWILIO_FROM_NUMBER?.trim()
+      );
+      res.json({
+        resendConfigured,
+        twilioConfigured,
+        gmailRelaySupported: true,
+      });
+    }
+  );
+
+  app.post(
+    '/api/emergency-alerts/verification/start',
+    requireFirebaseAuth,
+    createRateLimiter(60_000, 12),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.firebaseUser?.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Unauthorized user.' });
+        return;
+      }
+
+      const channel = req.body?.channel === 'phone' ? 'phone' : req.body?.channel === 'email' ? 'email' : null;
+      const rawTarget = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
+      if (!channel) {
+        res.status(400).json({ error: 'Verification channel must be "phone" or "email".' });
+        return;
+      }
+
+      const normalizedTarget =
+        channel === 'phone' ? normalizePhoneInput(rawTarget) : rawTarget.toLowerCase();
+
+      if (channel === 'phone' && !normalizedTarget) {
+        res.status(400).json({
+          error: 'Enter a valid mobile phone number with country or area code (7 to 15 digits).',
+        });
+        return;
+      }
+      if (channel === 'email' && !isValidEmailAddress(normalizedTarget)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+
+      const code = String(crypto.randomInt(100000, 1000000));
+      const expiresAt = Date.now() + 10 * 60_000;
+      const challengeToken = createSignedHmacToken({
+        kind: 'verify_challenge',
+        uid,
+        channel,
+        target: normalizedTarget,
+        codeHash: crypto.createHash('sha256').update(code).digest('hex'),
+        expiresAt,
+      });
+
+      const masked = maskTarget(channel, normalizedTarget);
+
+      if (channel === 'phone') {
+        const smsText = `CyberShield Alert Verification Code: ${code}. Enter this 6-digit code in the app to verify your emergency contact number. Expires in 10 minutes.`;
+        const twilioRes = await deliverSmsViaTwilio({
+          toPhone: normalizedTarget,
+          bodyText: smsText,
+        });
+        if (twilioRes.ok) {
+          res.json({
+            channel,
+            normalizedTarget,
+            maskedTarget: masked,
+            deliveryMode: 'live_sms',
+            provider: twilioRes.provider,
+            challengeToken,
+            expiresAt: new Date(expiresAt).toISOString(),
+          });
+          return;
+        }
+        // In-app verification fallback when SMS carrier keys are absent so user can complete verification
+        res.json({
+          channel,
+          normalizedTarget,
+          maskedTarget: masked,
+          deliveryMode: 'in_app_preview_challenge',
+          provider: 'In-App Verification Challenge (SMS provider unset)',
+          previewCode: code,
+          challengeToken,
+          expiresAt: new Date(expiresAt).toISOString(),
+          note: 'Server SMS credentials (TWILIO_*) are not configured. Use this 6-digit challenge code to verify ownership before saving.',
+        });
+        return;
+      }
+
+      // Email verification challenge
+      const emailSubject = 'CyberShield Emergency Alerts — 6-Digit Verification Code';
+      const emailText = `Hello,\n\nYour CyberShield verification code is: ${code}\n\nEnter this code in the Emergency Alerts settings panel to verify ${normalizedTarget}. This code expires in 10 minutes.\n\nIf you did not request this, you can safely ignore this message.`;
+      const emailHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:12px;">
+        <h2 style="margin:0 0 8px;font-size:18px;color:#0f172a;">CyberShield Verification Code</h2>
+        <p style="margin:0 0 16px;font-size:14px;color:#334155;">Enter this 6-digit code to verify <strong>${escapeServerHtml(normalizedTarget)}</strong> for emergency security alerts:</p>
+        <div style="font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;padding:12px 16px;background:#f1f5f9;border-radius:8px;text-align:center;color:#0f172a;">${code}</div>
+        <p style="margin:16px 0 0;font-size:12px;color:#64748b;">Expires in 10 minutes.</p>
+      </div>`;
+
+      const gmailToken =
+        typeof req.headers['x-gmail-access-token'] === 'string'
+          ? req.headers['x-gmail-access-token'].trim()
+          : '';
+
+      if (process.env.RESEND_API_KEY?.trim()) {
+        const resendRes = await deliverEmailViaResend({
+          toEmail: normalizedTarget,
+          subject: emailSubject,
+          textBody: emailText,
+          htmlBody: emailHtml,
+        });
+        if (resendRes.ok) {
+          res.json({
+            channel,
+            normalizedTarget,
+            maskedTarget: masked,
+            deliveryMode: 'live_email',
+            provider: resendRes.provider,
+            challengeToken,
+            expiresAt: new Date(expiresAt).toISOString(),
+          });
+          return;
+        }
+      }
+
+      if (gmailToken) {
+        const gmailRes = await deliverEmailViaGmailRelay({
+          gmailAccessToken: gmailToken,
+          toEmail: normalizedTarget,
+          subject: emailSubject,
+          textBody: emailText,
+          htmlBody: emailHtml,
+        });
+        if (gmailRes.ok) {
+          res.json({
+            channel,
+            normalizedTarget,
+            maskedTarget: masked,
+            deliveryMode: 'live_email',
+            provider: gmailRes.provider,
+            challengeToken,
+            expiresAt: new Date(expiresAt).toISOString(),
+          });
+          return;
+        }
+      }
+
+      res.json({
+        channel,
+        normalizedTarget,
+        maskedTarget: masked,
+        deliveryMode: 'in_app_preview_challenge',
+        provider: 'In-App Verification Challenge (Email provider unset)',
+        previewCode: code,
+        challengeToken,
+        expiresAt: new Date(expiresAt).toISOString(),
+        note: 'Server email provider (RESEND_API_KEY) is not configured and Gmail relay is not connected. Use this 6-digit code to complete verification.',
+      });
+    }
+  );
+
+  app.post(
+    '/api/emergency-alerts/verification/confirm',
+    requireFirebaseAuth,
+    createRateLimiter(60_000, 20),
+    (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.firebaseUser?.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Unauthorized user.' });
+        return;
+      }
+
+      const challengeToken =
+        typeof req.body?.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
+      const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+      if (!challengeToken || !/^\d{6}$/.test(code)) {
+        res.status(400).json({ error: 'Enter the 6-digit verification code.' });
+        return;
+      }
+
+      const parsed = verifySignedHmacToken<{
+        kind?: string;
+        uid?: string;
+        channel?: 'phone' | 'email';
+        target?: string;
+        codeHash?: string;
+        expiresAt?: number;
+      }>(challengeToken);
+
+      if (
+        !parsed ||
+        parsed.kind !== 'verify_challenge' ||
+        parsed.uid !== uid ||
+        !parsed.channel ||
+        !parsed.target ||
+        !parsed.codeHash ||
+        typeof parsed.expiresAt !== 'number'
+      ) {
+        res.status(400).json({ error: 'Invalid verification challenge token.' });
+        return;
+      }
+
+      if (Date.now() > parsed.expiresAt) {
+        res.status(400).json({ error: 'Verification code expired. Request a new code.' });
+        return;
+      }
+
+      const submittedHash = crypto.createHash('sha256').update(code).digest('hex');
+      const a = Buffer.from(submittedHash, 'utf8');
+      const b = Buffer.from(parsed.codeHash, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(400).json({ error: 'Incorrect 6-digit verification code.' });
+        return;
+      }
+
+      const verifiedAt = new Date().toISOString();
+      const verifiedProofToken = createSignedHmacToken({
+        kind: 'verified_target',
+        uid,
+        channel: parsed.channel,
+        target: parsed.target,
+        verifiedAt,
+      });
+
+      res.json({
+        verified: true,
+        channel: parsed.channel,
+        target: parsed.target,
+        verifiedAt,
+        verifiedProofToken,
+      });
+    }
+  );
+
+  app.post(
+    '/api/emergency-alerts/dispatch',
+    requireFirebaseAuth,
+    createRateLimiter(60_000, 15),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.firebaseUser?.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Unauthorized user.' });
+        return;
+      }
+
+      const channels = req.body?.channels;
+      if (channels !== 'emergency_contact' && channels !== 'email' && channels !== 'both') {
+        res.status(400).json({ error: 'Invalid alert channel selection.' });
+        return;
+      }
+
+      const detection = req.body?.detection as
+        | {
+            senderOrCaller?: string;
+            channelType?: string;
+            detectionResult?: string;
+            confidenceScore?: number;
+            spamScore?: number;
+            detectedAt?: string;
+            reason?: string;
+            includeExcerpt?: boolean;
+            excerpt?: string;
+          }
+        | undefined;
+
+      if (!detection || typeof detection !== 'object') {
+        res.status(400).json({ error: 'Missing detection metadata.' });
+        return;
+      }
+
+      const senderOrCaller = sanitizeSingleLineHeader(
+        String(detection.senderOrCaller || '(Unspecified sender)'),
+        200
+      );
+      const detectionResult = sanitizeSingleLineHeader(
+        String(detection.detectionResult || 'Suspicious Threat'),
+        64
+      );
+      const confidenceScore = Math.min(100, Math.max(0, Math.round(Number(detection.confidenceScore ?? 0))));
+      const spamScore = Math.min(100, Math.max(0, Math.round(Number(detection.spamScore ?? 0))));
+      const detectedAt = sanitizeSingleLineHeader(
+        String(detection.detectedAt || new Date().toISOString()),
+        64
+      );
+      const reason = sanitizeSingleLineHeader(
+        String(detection.reason || 'Detected likely spam or phishing threat.'),
+        400
+      );
+      // Privacy safeguard: omit message contents unless user explicitly opted in
+      const includeExcerpt = Boolean(detection.includeExcerpt);
+      const safeExcerpt =
+        includeExcerpt && typeof detection.excerpt === 'string' && detection.excerpt.trim()
+          ? detection.excerpt.trim().slice(0, 140)
+          : '';
+
+      const wantsSms = channels === 'emergency_contact' || channels === 'both';
+      const wantsEmail = channels === 'email' || channels === 'both';
+
+      let smsStatus: 'not_requested' | 'sent' | 'failed' = 'not_requested';
+      let smsError = '';
+      let smsProvider = '';
+      let mobileSmsLaunchUri = '';
+
+      if (wantsSms) {
+        const contact = req.body?.emergencyContact as
+          | { name?: string; phone?: string; phoneVerified?: boolean }
+          | undefined;
+        const phone = normalizePhoneInput(String(contact?.phone || ''));
+        if (!phone || !contact?.phoneVerified) {
+          smsStatus = 'failed';
+          smsError = 'Emergency contact phone number must be added and verified before sending alerts.';
+        } else {
+          const contactName = sanitizeSingleLineHeader(String(contact?.name || 'Contact'), 80);
+          const smsBody = [
+            `[CyberShield Security Alert for ${contactName}]`,
+            `Warning: ${detectionResult} (${confidenceScore}% confidence / ${spamScore}% risk)`,
+            `Source: ${senderOrCaller}`,
+            `Time: ${new Date(detectedAt).toLocaleString()}`,
+            `Reason: ${reason}`,
+            ...(safeExcerpt ? [`Excerpt: "${safeExcerpt}"`] : []),
+          ].join('\n');
+
+          mobileSmsLaunchUri = `sms:${encodeURIComponent(phone)}?body=${encodeURIComponent(smsBody)}`;
+          const twilioRes = await deliverSmsViaTwilio({ toPhone: phone, bodyText: smsBody });
+          if (twilioRes.ok) {
+            smsStatus = 'sent';
+            smsProvider = twilioRes.provider;
+          } else {
+            smsStatus = 'failed';
+            smsError = twilioRes.error || 'SMS delivery failed.';
+            smsProvider = twilioRes.provider;
+          }
+        }
+      }
+
+      let emailStatus: 'not_requested' | 'sent' | 'failed' = 'not_requested';
+      let emailError = '';
+      let emailProvider = '';
+      let emailMessageId = '';
+
+      if (wantsEmail) {
+        const emailCfg = req.body?.emailAlert as
+          | {
+              toEmail?: string;
+              emailVerified?: boolean;
+              subject?: string;
+              textBody?: string;
+            }
+          | undefined;
+        const toEmail = String(emailCfg?.toEmail || '').trim().toLowerCase();
+
+        if (!isValidEmailAddress(toEmail) || !emailCfg?.emailVerified) {
+          emailStatus = 'failed';
+          emailError = 'Alert email address must be added and verified before sending alerts.';
+        } else {
+          const subject = sanitizeSingleLineHeader(
+            emailCfg?.subject ||
+              `[CyberShield Alert] ${detectionResult} (${confidenceScore}% confidence) from ${senderOrCaller}`,
+            220
+          );
+          const textBody =
+            typeof emailCfg?.textBody === 'string' && emailCfg.textBody.trim()
+              ? emailCfg.textBody.trim().slice(0, 4000)
+              : [
+                  'CyberShield Security Alert',
+                  '',
+                  `Detection Result: ${detectionResult}`,
+                  `Confidence Level: ${confidenceScore}% (Threat Score: ${spamScore}%)`,
+                  `Sender / Caller: ${senderOrCaller}`,
+                  `Detection Time: ${new Date(detectedAt).toLocaleString()}`,
+                  `Reason for Warning: ${reason}`,
+                  ...(safeExcerpt
+                    ? [`Optional Excerpt: ${safeExcerpt}`]
+                    : ['Privacy Note: Message body contents were omitted by default.']),
+                ].join('\n');
+
+          const htmlBody = `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:580px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+            <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#be123c;margin-bottom:6px;">CyberShield Security Warning</div>
+            <h2 style="margin:0 0 14px;font-size:20px;color:#0f172a;">${escapeServerHtml(detectionResult)} — ${confidenceScore}% Confidence</h2>
+            <table style="width:100%;border-collapse:collapse;font-size:13px;color:#1e293b;">
+              <tr><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;font-weight:600;width:150px;">Sender / Caller</td><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;font-family:monospace;">${escapeServerHtml(senderOrCaller)}</td></tr>
+              <tr><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;font-weight:600;">Detection Time</td><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;">${escapeServerHtml(new Date(detectedAt).toLocaleString())}</td></tr>
+              <tr><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;font-weight:600;">Threat Score</td><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;">${spamScore}%</td></tr>
+              <tr><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;font-weight:600;">Warning Reason</td><td style="padding:8px 0;border-bottom:1px solid #f1f5f9;">${escapeServerHtml(reason)}</td></tr>
+            </table>
+            ${
+              safeExcerpt
+                ? `<div style="margin-top:14px;padding:12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;"><strong>Optional Message Excerpt:</strong> ${escapeServerHtml(safeExcerpt)}</div>`
+                : `<p style="margin-top:14px;font-size:12px;color:#64748b;">Privacy protection active: original message contents are excluded by default.</p>`
+            }
+          </div>`;
+
+          const gmailToken =
+            typeof req.headers['x-gmail-access-token'] === 'string'
+              ? req.headers['x-gmail-access-token'].trim()
+              : '';
+
+          let sent = false;
+          let lastError =
+            'No server-side email service is configured. Configure RESEND_API_KEY or connect your Gmail account for server-relayed alert emails.';
+
+          if (process.env.RESEND_API_KEY?.trim()) {
+            const resendRes = await deliverEmailViaResend({
+              toEmail,
+              subject,
+              textBody,
+              htmlBody,
+            });
+            if (resendRes.ok) {
+              sent = true;
+              emailProvider = resendRes.provider;
+              emailMessageId = resendRes.messageId || '';
+            } else {
+              lastError = resendRes.error || lastError;
+            }
+          }
+
+          if (!sent && gmailToken) {
+            const gmailRes = await deliverEmailViaGmailRelay({
+              gmailAccessToken: gmailToken,
+              toEmail,
+              subject,
+              textBody,
+              htmlBody,
+            });
+            if (gmailRes.ok) {
+              sent = true;
+              emailProvider = gmailRes.provider;
+              emailMessageId = gmailRes.messageId || '';
+            } else {
+              lastError = gmailRes.error || lastError;
+            }
+          }
+
+          if (sent) {
+            emailStatus = 'sent';
+          } else {
+            emailStatus = 'failed';
+            emailError = lastError;
+          }
+        }
+      }
+
+      res.json({
+        smsStatus,
+        smsError,
+        smsProvider,
+        mobileSmsLaunchUri,
+        emailStatus,
+        emailError,
+        emailProvider,
+        emailMessageId,
+      });
     }
   );
 

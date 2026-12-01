@@ -18,6 +18,7 @@ import {
   Settings,
   Sun,
   Moon,
+  ShieldAlert,
 } from 'lucide-react';
 
 export type ActiveTab =
@@ -26,6 +27,7 @@ export type ActiveTab =
   | 'url'
   | 'qr'
   | 'bulk'
+  | 'emergency_alerts'
   | 'history'
   | 'analytics'
   | 'assistant'
@@ -75,6 +77,10 @@ export const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> 
   bulk: {
     title: 'Bulk Email & URL Scanner',
     subtitle: 'Batch upload CSV, TXT, or EML files with live filtering and CSV export',
+  },
+  emergency_alerts: {
+    title: 'Emergency Contact & Email Alerts',
+    subtitle: 'Mobile call/SMS screening, verified trusted contacts, privacy consent, and alert history',
   },
   history: {
     title: 'Scan History Archive',
@@ -142,6 +148,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     {
       label: 'Workspace',
       items: [
+        { id: 'emergency_alerts', label: 'Emergency Alerts', icon: <ShieldAlert className="w-4 h-4 shrink-0" /> },
         { id: 'history', label: 'Scan History', icon: <Clock className="w-4 h-4 shrink-0" /> },
         { id: 'assistant', label: 'CyberShield AI', icon: <Bot className="w-4 h-4 shrink-0" /> },
         {
