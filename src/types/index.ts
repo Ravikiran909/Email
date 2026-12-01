@@ -324,6 +324,32 @@ export interface GlobalDailyCategoryPoint {
   isLiveSnapshot: boolean;
 }
 
+export interface GlobalCountryThreatHeat {
+  isoNumeric: string;
+  isoAlpha2: string;
+  countryName: string;
+  region: string;
+  totalIndicators: number;
+  phishingUrls: number;
+  spamNetblocks: number;
+  botnetC2Nodes: number;
+  threatIntensity: number;
+  sharePercent: number;
+  topThemes: string[];
+  attributionNote: string;
+}
+
+export interface GlobalRegionalThreatSummary {
+  region: string;
+  rirRegistry: 'ARIN' | 'RIPE NCC' | 'APNIC' | 'LACNIC' | 'AFRINIC';
+  totalIndicators: number;
+  phishingUrls: number;
+  spamNetblocks: number;
+  botnetC2Nodes: number;
+  sharePercent: number;
+  topCountries: string[];
+}
+
 export interface GlobalThreatIntelligenceResponse {
   fetchedAt: string;
   cacheTtlSeconds: number;
@@ -342,4 +368,6 @@ export interface GlobalThreatIntelligenceResponse {
   topOriginCountries: GlobalBotnetOriginRow[];
   recentPhishingSamples: GlobalPhishingIndicator[];
   sevenDayTrends?: GlobalDailyCategoryPoint[];
+  globalGeoHeatmap?: GlobalCountryThreatHeat[];
+  regionalThreatSummary?: GlobalRegionalThreatSummary[];
 }

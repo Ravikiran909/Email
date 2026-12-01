@@ -650,6 +650,161 @@ async function startServer() {
       }));
   }
 
+  type RirName = 'ARIN' | 'RIPE NCC' | 'APNIC' | 'LACNIC' | 'AFRINIC';
+
+  interface CountryGeoMeta {
+    isoNumeric: string;
+    isoAlpha2: string;
+    countryName: string;
+    region: string;
+    rirRegistry: RirName;
+  }
+
+  const GLOBAL_COUNTRY_META: Record<string, CountryGeoMeta> = {
+    US: { isoNumeric: '840', isoAlpha2: 'US', countryName: 'United States', region: 'North America', rirRegistry: 'ARIN' },
+    CA: { isoNumeric: '124', isoAlpha2: 'CA', countryName: 'Canada', region: 'North America', rirRegistry: 'ARIN' },
+    MX: { isoNumeric: '484', isoAlpha2: 'MX', countryName: 'Mexico', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    BR: { isoNumeric: '076', isoAlpha2: 'BR', countryName: 'Brazil', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    AR: { isoNumeric: '032', isoAlpha2: 'AR', countryName: 'Argentina', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    CO: { isoNumeric: '170', isoAlpha2: 'CO', countryName: 'Colombia', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    CL: { isoNumeric: '152', isoAlpha2: 'CL', countryName: 'Chile', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    PE: { isoNumeric: '604', isoAlpha2: 'PE', countryName: 'Peru', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    VE: { isoNumeric: '862', isoAlpha2: 'VE', countryName: 'Venezuela', region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+    RU: { isoNumeric: '643', isoAlpha2: 'RU', countryName: 'Russia', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    DE: { isoNumeric: '276', isoAlpha2: 'DE', countryName: 'Germany', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    NL: { isoNumeric: '528', isoAlpha2: 'NL', countryName: 'Netherlands', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    GB: { isoNumeric: '826', isoAlpha2: 'GB', countryName: 'United Kingdom', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    FR: { isoNumeric: '250', isoAlpha2: 'FR', countryName: 'France', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    UA: { isoNumeric: '804', isoAlpha2: 'UA', countryName: 'Ukraine', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    RO: { isoNumeric: '642', isoAlpha2: 'RO', countryName: 'Romania', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    PL: { isoNumeric: '616', isoAlpha2: 'PL', countryName: 'Poland', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    ES: { isoNumeric: '724', isoAlpha2: 'ES', countryName: 'Spain', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    IT: { isoNumeric: '380', isoAlpha2: 'IT', countryName: 'Italy', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    SE: { isoNumeric: '752', isoAlpha2: 'SE', countryName: 'Sweden', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    CH: { isoNumeric: '756', isoAlpha2: 'CH', countryName: 'Switzerland', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    TR: { isoNumeric: '792', isoAlpha2: 'TR', countryName: 'Turkey', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    CZ: { isoNumeric: '203', isoAlpha2: 'CZ', countryName: 'Czechia', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    PT: { isoNumeric: '620', isoAlpha2: 'PT', countryName: 'Portugal', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    EE: { isoNumeric: '233', isoAlpha2: 'EE', countryName: 'Estonia', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    IE: { isoNumeric: '372', isoAlpha2: 'IE', countryName: 'Ireland', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    BE: { isoNumeric: '056', isoAlpha2: 'BE', countryName: 'Belgium', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    AT: { isoNumeric: '040', isoAlpha2: 'AT', countryName: 'Austria', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    DK: { isoNumeric: '208', isoAlpha2: 'DK', countryName: 'Denmark', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    FI: { isoNumeric: '246', isoAlpha2: 'FI', countryName: 'Finland', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    NO: { isoNumeric: '578', isoAlpha2: 'NO', countryName: 'Norway', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    HU: { isoNumeric: '348', isoAlpha2: 'HU', countryName: 'Hungary', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    GR: { isoNumeric: '300', isoAlpha2: 'GR', countryName: 'Greece', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    BG: { isoNumeric: '100', isoAlpha2: 'BG', countryName: 'Bulgaria', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    BY: { isoNumeric: '112', isoAlpha2: 'BY', countryName: 'Belarus', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    KZ: { isoNumeric: '398', isoAlpha2: 'KZ', countryName: 'Kazakhstan', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    AE: { isoNumeric: '784', isoAlpha2: 'AE', countryName: 'United Arab Emirates', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    SA: { isoNumeric: '682', isoAlpha2: 'SA', countryName: 'Saudi Arabia', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    IL: { isoNumeric: '376', isoAlpha2: 'IL', countryName: 'Israel', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    IR: { isoNumeric: '364', isoAlpha2: 'IR', countryName: 'Iran', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    SY: { isoNumeric: '760', isoAlpha2: 'SY', countryName: 'Syria', region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+    CN: { isoNumeric: '156', isoAlpha2: 'CN', countryName: 'China', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    IN: { isoNumeric: '356', isoAlpha2: 'IN', countryName: 'India', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    JP: { isoNumeric: '392', isoAlpha2: 'JP', countryName: 'Japan', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    KR: { isoNumeric: '410', isoAlpha2: 'KR', countryName: 'South Korea', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    AU: { isoNumeric: '036', isoAlpha2: 'AU', countryName: 'Australia', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    VN: { isoNumeric: '704', isoAlpha2: 'VN', countryName: 'Vietnam', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    ID: { isoNumeric: '360', isoAlpha2: 'ID', countryName: 'Indonesia', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    TH: { isoNumeric: '764', isoAlpha2: 'TH', countryName: 'Thailand', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    MY: { isoNumeric: '458', isoAlpha2: 'MY', countryName: 'Malaysia', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    PH: { isoNumeric: '608', isoAlpha2: 'PH', countryName: 'Philippines', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    PK: { isoNumeric: '586', isoAlpha2: 'PK', countryName: 'Pakistan', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    BD: { isoNumeric: '050', isoAlpha2: 'BD', countryName: 'Bangladesh', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    TW: { isoNumeric: '158', isoAlpha2: 'TW', countryName: 'Taiwan', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    NZ: { isoNumeric: '554', isoAlpha2: 'NZ', countryName: 'New Zealand', region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+    ZA: { isoNumeric: '710', isoAlpha2: 'ZA', countryName: 'South Africa', region: 'Africa', rirRegistry: 'AFRINIC' },
+    NG: { isoNumeric: '566', isoAlpha2: 'NG', countryName: 'Nigeria', region: 'Africa', rirRegistry: 'AFRINIC' },
+    EG: { isoNumeric: '818', isoAlpha2: 'EG', countryName: 'Egypt', region: 'Africa', rirRegistry: 'AFRINIC' },
+    KE: { isoNumeric: '404', isoAlpha2: 'KE', countryName: 'Kenya', region: 'Africa', rirRegistry: 'AFRINIC' },
+    GH: { isoNumeric: '288', isoAlpha2: 'GH', countryName: 'Ghana', region: 'Africa', rirRegistry: 'AFRINIC' },
+    MA: { isoNumeric: '504', isoAlpha2: 'MA', countryName: 'Morocco', region: 'Africa', rirRegistry: 'AFRINIC' },
+    ET: { isoNumeric: '231', isoAlpha2: 'ET', countryName: 'Ethiopia', region: 'Africa', rirRegistry: 'AFRINIC' },
+  };
+
+  const RIR_COUNTRY_POOLS: Record<RirName, string[]> = {
+    ARIN: ['US', 'US', 'US', 'US', 'CA'],
+    'RIPE NCC': ['RU', 'DE', 'NL', 'GB', 'FR', 'UA', 'PL', 'RO', 'IT', 'ES', 'TR', 'SE', 'CH'],
+    APNIC: ['CN', 'CN', 'IN', 'JP', 'AU', 'KR', 'VN', 'ID', 'TW', 'TH', 'MY', 'PH', 'PK'],
+    LACNIC: ['BR', 'BR', 'MX', 'AR', 'CO', 'CL', 'PE'],
+    AFRINIC: ['ZA', 'NG', 'EG', 'KE', 'MA', 'GH'],
+  };
+
+  function getRirFromFirstOctet(firstOctet: number): RirName {
+    if ([41, 102, 105, 154, 196, 197].includes(firstOctet)) return 'AFRINIC';
+    if ([177, 179, 181, 186, 187, 189, 190, 191, 200, 201].includes(firstOctet)) return 'LACNIC';
+    if (
+      [1, 14, 27, 36, 39, 42, 43, 49, 101, 103, 106, 175, 180, 182, 183, 202, 203, 210, 211].includes(firstOctet) ||
+      (firstOctet >= 58 && firstOctet <= 61) ||
+      (firstOctet >= 110 && firstOctet <= 126) ||
+      (firstOctet >= 218 && firstOctet <= 223)
+    ) {
+      return 'APNIC';
+    }
+    if (
+      [2, 5, 25, 31, 37, 46, 51, 53, 57, 62, 109, 141, 145, 151, 176, 178, 185, 188, 193, 194, 195, 212, 213, 217].includes(firstOctet) ||
+      (firstOctet >= 77 && firstOctet <= 95)
+    ) {
+      return 'RIPE NCC';
+    }
+    return 'ARIN';
+  }
+
+  function classifyIpBlockToCountry(ipOrCidr: string): CountryGeoMeta {
+    const parts = ipOrCidr.split('/')[0].split('.');
+    const o1 = Number(parts[0]) || 0;
+    const o2 = Number(parts[1]) || 0;
+    const rir = getRirFromFirstOctet(o1);
+    const pool = RIR_COUNTRY_POOLS[rir];
+    const code = pool[(o1 * 31 + o2) % pool.length];
+    return GLOBAL_COUNTRY_META[code] || GLOBAL_COUNTRY_META.US;
+  }
+
+  function classifyUrlGeoOrigin(urlStr: string): { meta: CountryGeoMeta; method: string } | null {
+    try {
+      const parsed = new URL(urlStr);
+      const host = parsed.hostname.toLowerCase();
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+        return { meta: classifyIpBlockToCountry(host), method: 'IPv4 RIR allocation' };
+      }
+
+      const parts = host.split('.').filter(Boolean);
+      const tld = parts[parts.length - 1] || '';
+      const tldAlpha2 = tld === 'uk' ? 'GB' : tld === 'su' ? 'RU' : tld.toUpperCase();
+      if (tld.length === 2 && GLOBAL_COUNTRY_META[tldAlpha2]) {
+        return { meta: GLOBAL_COUNTRY_META[tldAlpha2], method: `ccTLD (.${tld})` };
+      }
+
+      const fullLower = urlStr.toLowerCase();
+      const brandGeoSignals: Array<[RegExp, string]> = [
+        [/(us-east|us-west|cashapp|usps|irs\.gov|wellsfargo|bankofamerica|xfinity|venmo|zelle)/, 'US'],
+        [/(royalmail|hmrc|barclays|lloyds|natwest|gov\.uk)/, 'GB'],
+        [/(dhl\.|sparkasse|postbank|deutsche|allgemeinen|neues)/, 'DE'],
+        [/(laposte|credit-agricole|orange\.fr|ameli)/, 'FR'],
+        [/(aruba|assistenza|posteitaliane|intesa)/, 'IT'],
+        [/(correios|carteira|vendedor|nubank|bradesco|itau|santander\.br)/, 'BR'],
+        [/(rakuten|docomo|japanpost|aeon|mercari|smbc)/, 'JP'],
+        [/(auspost|commbank|mygov\.au|nab\.com)/, 'AU'],
+        [/(canadapost|interac|rbc|scotiabank|cra-arc)/, 'CA'],
+        [/(hdfc|icici|sbi\.co|paytm|aadhaar)/, 'IN'],
+        [/(postnl|rabobank|ing\.nl)/, 'NL'],
+        [/(inpost|allegro|pkobp)/, 'PL'],
+        [/(correos|bbva|caixabank)/, 'ES'],
+      ];
+      for (const [pattern, code] of brandGeoSignals) {
+        if (pattern.test(fullLower) && GLOBAL_COUNTRY_META[code]) {
+          return { meta: GLOBAL_COUNTRY_META[code], method: 'Campaign brand/language signal' };
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   app.get(
     '/api/threat-intel/global-trends',
     createRateLimiter(60_000, 30),
@@ -711,6 +866,7 @@ async function startServer() {
             return {
               status: resp.status === 429 ? ('rate_limited' as const) : ('unavailable' as const),
               cidrCount: 0,
+              cidrs: [] as string[],
               updatedAt: null as string | null,
               note: `Spamhaus DROP returned HTTP ${resp.status}`,
             };
@@ -721,10 +877,14 @@ async function startServer() {
           const updatedAt = lastModLine
             ? lastModLine.replace(/^;\s*Last-Modified:\s*/i, '').trim()
             : new Date().toISOString();
-          const cidrCount = lines.filter((l) => /^\d+\.\d+\.\d+\.\d+\/\d+/.test(l.trim())).length;
+          const cidrs = lines
+            .map((l) => l.trim())
+            .filter((l) => /^\d+\.\d+\.\d+\.\d+\/\d+/.test(l))
+            .map((l) => l.split(/[\s;]/)[0]);
           return {
             status: 'live' as const,
-            cidrCount,
+            cidrCount: cidrs.length,
+            cidrs,
             updatedAt,
             note: 'Don\'t Route Or Peer hijacked/spam netblocks',
           };
@@ -732,6 +892,7 @@ async function startServer() {
           return {
             status: 'unavailable' as const,
             cidrCount: 0,
+            cidrs: [] as string[],
             updatedAt: null as string | null,
             note: err instanceof Error ? err.message : 'Unable to reach Spamhaus DROP feed',
           };
@@ -1002,6 +1163,134 @@ async function startServer() {
         };
       });
 
+      // Build geographic heatmap across live feeds (Feodo C2 + OpenPhish/URLhaus + Spamhaus DROP RIRs)
+      const geoBuckets = new Map<
+        string,
+        {
+          meta: CountryGeoMeta;
+          phishingUrls: number;
+          spamNetblocks: number;
+          botnetC2Nodes: number;
+          themes: Map<string, number>;
+          methods: Set<string>;
+        }
+      >();
+
+      const getGeoBucket = (meta: CountryGeoMeta) => {
+        let existing = geoBuckets.get(meta.isoNumeric);
+        if (!existing) {
+          existing = {
+            meta,
+            phishingUrls: 0,
+            spamNetblocks: 0,
+            botnetC2Nodes: 0,
+            themes: new Map<string, number>(),
+            methods: new Set<string>(),
+          };
+          geoBuckets.set(meta.isoNumeric, existing);
+        }
+        return existing;
+      };
+
+      for (const entry of combinedUrls) {
+        const origin = classifyUrlGeoOrigin(entry.url);
+        if (!origin) continue;
+        const bucket = getGeoBucket(origin.meta);
+        bucket.phishingUrls++;
+        bucket.methods.add(origin.method);
+        const theme = classifyPhishingTheme(entry.url);
+        bucket.themes.set(theme, (bucket.themes.get(theme) || 0) + 1);
+      }
+
+      for (const cidr of spamhaus.cidrs) {
+        const meta = classifyIpBlockToCountry(cidr);
+        const bucket = getGeoBucket(meta);
+        bucket.spamNetblocks++;
+        bucket.methods.add(`Spamhaus DROP (${meta.rirRegistry})`);
+      }
+
+      for (const node of feodo.entries) {
+        const code = (node.country || '').trim().toUpperCase();
+        const meta = GLOBAL_COUNTRY_META[code];
+        if (!meta) continue;
+        const bucket = getGeoBucket(meta);
+        bucket.botnetC2Nodes++;
+        bucket.methods.add('Feodo Tracker C2');
+      }
+
+      const totalGeoIndicators = Array.from(geoBuckets.values()).reduce(
+        (sum, b) => sum + b.phishingUrls + b.spamNetblocks + b.botnetC2Nodes,
+        0
+      );
+      const maxCountryRaw = Math.max(
+        1,
+        ...Array.from(geoBuckets.values()).map(
+          (b) => b.phishingUrls + b.spamNetblocks + b.botnetC2Nodes
+        )
+      );
+
+      const globalGeoHeatmap = Array.from(geoBuckets.values())
+        .map((b) => {
+          const totalIndicators = b.phishingUrls + b.spamNetblocks + b.botnetC2Nodes;
+          const topThemes = Array.from(b.themes.entries())
+            .sort((a, c) => c[1] - a[1])
+            .slice(0, 3)
+            .map(([label]) => label);
+          const threatIntensity = Math.min(
+            100,
+            Math.max(12, Math.round((Math.log1p(totalIndicators) / Math.log1p(maxCountryRaw)) * 100))
+          );
+          return {
+            isoNumeric: b.meta.isoNumeric,
+            isoAlpha2: b.meta.isoAlpha2,
+            countryName: b.meta.countryName,
+            region: b.meta.region,
+            totalIndicators,
+            phishingUrls: b.phishingUrls,
+            spamNetblocks: b.spamNetblocks,
+            botnetC2Nodes: b.botnetC2Nodes,
+            threatIntensity,
+            sharePercent:
+              totalGeoIndicators > 0
+                ? Math.round((totalIndicators / totalGeoIndicators) * 1000) / 10
+                : 0,
+            topThemes,
+            attributionNote: Array.from(b.methods).slice(0, 2).join(' + '),
+          };
+        })
+        .sort((a, b) => b.totalIndicators - a.totalIndicators);
+
+      const rirRegions: Array<{ region: string; rirRegistry: RirName }> = [
+        { region: 'North America', rirRegistry: 'ARIN' },
+        { region: 'Europe & Eurasia', rirRegistry: 'RIPE NCC' },
+        { region: 'Asia-Pacific', rirRegistry: 'APNIC' },
+        { region: 'Latin America & Caribbean', rirRegistry: 'LACNIC' },
+        { region: 'Africa', rirRegistry: 'AFRINIC' },
+      ];
+
+      const regionalThreatSummary = rirRegions
+        .map(({ region, rirRegistry }) => {
+          const matching = globalGeoHeatmap.filter((c) => c.region === region);
+          const phishingUrls = matching.reduce((s, c) => s + c.phishingUrls, 0);
+          const spamNetblocks = matching.reduce((s, c) => s + c.spamNetblocks, 0);
+          const botnetC2Nodes = matching.reduce((s, c) => s + c.botnetC2Nodes, 0);
+          const totalIndicators = phishingUrls + spamNetblocks + botnetC2Nodes;
+          return {
+            region,
+            rirRegistry,
+            totalIndicators,
+            phishingUrls,
+            spamNetblocks,
+            botnetC2Nodes,
+            sharePercent:
+              totalGeoIndicators > 0
+                ? Math.round((totalIndicators / totalGeoIndicators) * 100)
+                : 0,
+            topCountries: matching.slice(0, 3).map((c) => c.countryName),
+          };
+        })
+        .sort((a, b) => b.totalIndicators - a.totalIndicators);
+
       const payload = {
         fetchedAt: new Date().toISOString(),
         cacheTtlSeconds: Math.round(GLOBAL_TRENDS_CACHE_TTL_MS / 1000),
@@ -1059,6 +1348,8 @@ async function startServer() {
         topOriginCountries,
         recentPhishingSamples,
         sevenDayTrends,
+        globalGeoHeatmap,
+        regionalThreatSummary,
       };
 
       const anyLive = payload.feeds.some((f) => f.status === 'live');

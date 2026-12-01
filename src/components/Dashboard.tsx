@@ -22,6 +22,7 @@ import {
   Plus,
   AtSign,
   Radar,
+  Globe,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -47,6 +48,7 @@ import { ThreatAlerts } from './ThreatAlerts';
 import { DailyDigestPanel } from './DailyDigestPanel';
 import { ThreatIntelligencePanel } from './ThreatIntelligencePanel';
 import { GlobalThreatTrendsWidget } from './GlobalThreatTrendsWidget';
+import { GlobalThreatHeatmapWidget } from './GlobalThreatHeatmapWidget';
 import { DailyDigestEvaluation } from '../services/dailyDigestService';
 import { rehydratePredictionInsights } from '../services/spamAnalysisService';
 import {
@@ -175,6 +177,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [timeframe, setTimeframe] = useState<'all' | '30d' | '7d'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedCountryIso, setSelectedCountryIso] = useState<string | null>(null);
+  const [dashboardView, setDashboardView] = useState<'overview' | 'global_heatmap'>('overview');
   const [chartView, setChartView] = useState<'30days' | 'risk' | 'cumulative'>('30days');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [csvDownloaded, setCsvDownloaded] = useState(false);
@@ -844,6 +847,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* Dashboard Sub-View Switcher */}
+          <div
+            role="tablist"
+            aria-label="Dashboard view"
+            className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dashboardView === 'overview'}
+              onClick={() => setDashboardView('overview')}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                dashboardView === 'overview'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dashboardView === 'global_heatmap'}
+              onClick={() => setDashboardView('global_heatmap')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                dashboardView === 'global_heatmap'
+                  ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Global Threat Heatmap</span>
+            </button>
+          </div>
+
           {/* Timeframe Segmented Control */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
             <button
@@ -964,8 +1002,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* 8 Cybersecurity Platform KPI Cards */}
-      <section aria-label="Cybersecurity KPI Metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {dashboardView === 'global_heatmap' ? (
+        <div className="space-y-6">
+          <GlobalThreatHeatmapWidget />
+          <GlobalThreatTrendsWidget />
+          <ThreatIntelligencePanel onInspectUrl={onInspectUrl} />
+        </div>
+      ) : (
+        <>
+          {/* 8 Cybersecurity Platform KPI Cards */}
+          <section aria-label="Cybersecurity KPI Metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {/* 1. Total URLs Scanned */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
@@ -1150,6 +1196,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
             onOpenSendModal={onOpenDigestSendModal}
           />
         )}
+
+      {/* Global Threat Heatmap (World Map from Live Threat Feeds) */}
+      <GlobalThreatHeatmapWidget />
 
       {/* Global Threat Trends (7-Day Active Spam Categories) */}
       <GlobalThreatTrendsWidget />
@@ -1926,6 +1975,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             )}
           </div>
+        </>
+      )}
         </>
       )}
     </div>
