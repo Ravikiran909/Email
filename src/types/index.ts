@@ -313,10 +313,22 @@ export interface GlobalBotnetOriginRow {
   sharePercent: number;
 }
 
+export interface GlobalDailyCategoryPoint {
+  date: string;
+  label: string;
+  phishing: number;
+  credentialSso: number;
+  financialScam: number;
+  malwareSpam: number;
+  total: number;
+  isLiveSnapshot: boolean;
+}
+
 export interface GlobalThreatIntelligenceResponse {
   fetchedAt: string;
   cacheTtlSeconds: number;
   cached: boolean;
+  trendSourceMode?: 'live_multi_day' | 'live_snapshot_with_baseline';
   feeds: GlobalThreatFeedStatus[];
   metrics: {
     activePhishingUrls: number;
@@ -329,4 +341,5 @@ export interface GlobalThreatIntelligenceResponse {
   malwareFamilies: GlobalTrendSlice[];
   topOriginCountries: GlobalBotnetOriginRow[];
   recentPhishingSamples: GlobalPhishingIndicator[];
+  sevenDayTrends?: GlobalDailyCategoryPoint[];
 }

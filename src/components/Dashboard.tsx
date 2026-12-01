@@ -46,6 +46,7 @@ import { SpamOriginHeatmap } from './SpamOriginHeatmap';
 import { ThreatAlerts } from './ThreatAlerts';
 import { DailyDigestPanel } from './DailyDigestPanel';
 import { ThreatIntelligencePanel } from './ThreatIntelligencePanel';
+import { GlobalThreatTrendsWidget } from './GlobalThreatTrendsWidget';
 import { DailyDigestEvaluation } from '../services/dailyDigestService';
 import { rehydratePredictionInsights } from '../services/spamAnalysisService';
 import {
@@ -1149,6 +1150,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
             onOpenSendModal={onOpenDigestSendModal}
           />
         )}
+
+      {/* Global Threat Trends (7-Day Active Spam Categories) */}
+      <GlobalThreatTrendsWidget />
 
       {/* Global Real-Time Threat Intelligence Feeds */}
       <ThreatIntelligencePanel onInspectUrl={onInspectUrl} />

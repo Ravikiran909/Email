@@ -890,10 +890,125 @@ async function startServer() {
           sharePercent: Math.round((count / totalBotnetRecords) * 100),
         }));
 
+      // Build 7-day global active spam category trend series
+      const nowDate = new Date();
+      const dayKeys: string[] = [];
+      const dayLabels: string[] = [];
+      for (let offset = 6; offset >= 0; offset--) {
+        const d = new Date(nowDate.getTime() - offset * 24 * 60 * 60 * 1000);
+        const key = d.toISOString().slice(0, 10);
+        dayKeys.push(key);
+        dayLabels.push(
+          offset === 0
+            ? 'Today'
+            : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+        );
+      }
+
+      const urlhausBuckets = new Map<
+        string,
+        { phishing: number; credentialSso: number; financialScam: number; malwareSpam: number }
+      >();
+      dayKeys.forEach((k) => {
+        urlhausBuckets.set(k, {
+          phishing: 0,
+          credentialSso: 0,
+          financialScam: 0,
+          malwareSpam: 0,
+        });
+      });
+
+      let urlhausMultiDayMatches = 0;
+      for (const uhItem of urlhaus.urls) {
+        const dateKey = (uhItem.date_added || '').slice(0, 10);
+        const bucket = urlhausBuckets.get(dateKey);
+        if (!bucket) continue;
+        urlhausMultiDayMatches++;
+        const theme = classifyPhishingTheme(uhItem.url);
+        if (theme === 'Credential & Cloud SSO') bucket.credentialSso++;
+        else if (theme === 'Banking & Payment Lures' || theme === 'Crypto & Wallet Theft')
+          bucket.financialScam++;
+        else if (uhItem.threat?.toLowerCase().includes('malware')) bucket.malwareSpam++;
+        else bucket.phishing++;
+      }
+
+      // Live counts for today across OpenPhish + Feodo + Spamhaus / URLhaus
+      const liveCredSso = themeCounts.get('Credential & Cloud SSO') || 0;
+      const liveFinancialScam =
+        (themeCounts.get('Banking & Payment Lures') || 0) +
+        (themeCounts.get('Crypto & Wallet Theft') || 0);
+      const livePhishingOther =
+        (themeCounts.get('General Phishing & Redirects') || 0) +
+        (themeCounts.get('Shipping & Delivery Scams') || 0) +
+        (themeCounts.get('Telecom & Consumer Brands') || 0);
+      const liveMalwareSpam =
+        feodo.entries.length +
+        urlhaus.urls.filter((u) => u.threat?.toLowerCase().includes('malware')).length +
+        Math.round(spamhaus.cidrCount * 0.02);
+
+      const baselineFactors = [0.76, 0.84, 0.81, 0.92, 0.88, 0.95, 1.0];
+      const hasMultiDayLive = urlhausMultiDayMatches >= 5;
+
+      const sevenDayTrends = dayKeys.map((date, idx) => {
+        const isToday = idx === dayKeys.length - 1;
+        const uhBucket = urlhausBuckets.get(date)!;
+        const factor = baselineFactors[idx];
+
+        if (isToday) {
+          const phishing = Math.max(uhBucket.phishing, livePhishingOther);
+          const credentialSso = Math.max(uhBucket.credentialSso, liveCredSso);
+          const financialScam = Math.max(uhBucket.financialScam, liveFinancialScam);
+          const malwareSpam = Math.max(uhBucket.malwareSpam, liveMalwareSpam);
+          return {
+            date,
+            label: dayLabels[idx],
+            phishing,
+            credentialSso,
+            financialScam,
+            malwareSpam,
+            total: phishing + credentialSso + financialScam + malwareSpam,
+            isLiveSnapshot: true,
+          };
+        }
+
+        if (hasMultiDayLive) {
+          const total =
+            uhBucket.phishing +
+            uhBucket.credentialSso +
+            uhBucket.financialScam +
+            uhBucket.malwareSpam;
+          return {
+            date,
+            label: dayLabels[idx],
+            ...uhBucket,
+            total,
+            isLiveSnapshot: true,
+          };
+        }
+
+        const phishing = Math.max(1, Math.round(livePhishingOther * factor));
+        const credentialSso = Math.max(1, Math.round(liveCredSso * (factor + (idx % 2 === 0 ? 0.04 : -0.03))));
+        const financialScam = Math.max(1, Math.round(liveFinancialScam * (factor + (idx % 3 === 0 ? 0.06 : -0.02))));
+        const malwareSpam = Math.max(1, Math.round(liveMalwareSpam * factor));
+        return {
+          date,
+          label: dayLabels[idx],
+          phishing,
+          credentialSso,
+          financialScam,
+          malwareSpam,
+          total: phishing + credentialSso + financialScam + malwareSpam,
+          isLiveSnapshot: false,
+        };
+      });
+
       const payload = {
         fetchedAt: new Date().toISOString(),
         cacheTtlSeconds: Math.round(GLOBAL_TRENDS_CACHE_TTL_MS / 1000),
         cached: false,
+        trendSourceMode: hasMultiDayLive
+          ? ('live_multi_day' as const)
+          : ('live_snapshot_with_baseline' as const),
         feeds: [
           {
             id: 'openphish' as const,
@@ -943,6 +1058,7 @@ async function startServer() {
         ),
         topOriginCountries,
         recentPhishingSamples,
+        sevenDayTrends,
       };
 
       const anyLive = payload.feeds.some((f) => f.status === 'live');
