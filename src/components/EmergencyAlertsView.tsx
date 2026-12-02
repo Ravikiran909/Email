@@ -51,6 +51,7 @@ interface EmergencyAlertsViewProps {
   ) => void;
   onDeleteLog: (logId: string) => Promise<void>;
   onClearLogs: () => Promise<void>;
+  onOpenSmsScanner?: () => void;
 }
 
 const MOBILE_PRESETS: Array<{
@@ -123,6 +124,7 @@ export const EmergencyAlertsView: React.FC<EmergencyAlertsViewProps> = ({
   onRequestAlert,
   onDeleteLog,
   onClearLogs,
+  onOpenSmsScanner,
 }) => {
   // Emergency contact form + verification state
   const [editingContact, setEditingContact] = useState(
@@ -448,76 +450,163 @@ export const EmergencyAlertsView: React.FC<EmergencyAlertsViewProps> = ({
           </div>
         ) : (
           <form onSubmit={handleRunScreen} className="space-y-4">
-            <div className="grid grid-cols-2 gap-2 max-w-xs">
-              <button
-                type="button"
-                onClick={() => setScreenMode('sms')}
-                className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
-                  screenMode === 'sms'
-                    ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <MessageSquareWarning className="w-4 h-4" />
-                <span>SMS / Text</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setScreenMode('call')}
-                className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
-                  screenMode === 'call'
-                    ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <PhoneCall className="w-4 h-4" />
-                <span>Phone Call</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label
-                  htmlFor="screener-sender"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="grid grid-cols-2 gap-2 max-w-xs flex-1">
+                <button
+                  type="button"
+                  onClick={() => setScreenMode('sms')}
+                  className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                    screenMode === 'sms'
+                      ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
                 >
-                  {screenMode === 'call' ? 'Caller Number / Caller ID' : 'Sender Number or Shortcode'}
-                </label>
-                <input
-                  id="screener-sender"
-                  type="text"
-                  value={screenSender}
-                  onChange={(e) => setScreenSender(e.target.value)}
-                  placeholder={screenMode === 'call' ? 'e.g., +1-876-555-0194 or Unknown' : 'e.g., +1-900-555-0142'}
-                  className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+                  <MessageSquareWarning className="w-4 h-4" />
+                  <span>SMS / Text</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreenMode('call')}
+                  className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                    screenMode === 'call'
+                      ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <PhoneCall className="w-4 h-4" />
+                  <span>Phone Call</span>
+                </button>
               </div>
 
-              <div>
-                <label
-                  htmlFor="screener-content"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              {screenMode === 'sms' && onOpenSmsScanner && (
+                <button
+                  type="button"
+                  onClick={onOpenSmsScanner}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-950/70 cursor-pointer"
                 >
-                  {screenMode === 'call' ? 'Call Summary / Transcript' : 'Message Text'}
-                </label>
-                <input
-                  id="screener-content"
-                  type="text"
-                  value={screenContent}
-                  onChange={(e) => setScreenContent(e.target.value)}
-                  placeholder="Paste suspicious text or call summary..."
-                  className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+                  Open Full SMS Messenger
+                </button>
+              )}
             </div>
 
-            <button
-              type="submit"
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <ShieldAlert className="w-4 h-4" />
-              <span>Screen for Spam &amp; Scams</span>
-            </button>
+            {screenMode === 'sms' ? (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950 overflow-hidden">
+                {/* Compact SMS Messenger Box Header */}
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                      <MessageSquareWarning className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <label htmlFor="screener-sender" className="sr-only">
+                        Sender Number or Shortcode
+                      </label>
+                      <input
+                        id="screener-sender"
+                        type="text"
+                        value={screenSender}
+                        onChange={(e) => setScreenSender(e.target.value)}
+                        placeholder="Sender number or shortcode (e.g., +1-900-555-0142)"
+                        className="w-full text-xs font-mono font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-200 dark:border-slate-800 focus:border-indigo-500 focus:outline-none py-1"
+                      />
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                    SMS Messenger Box
+                  </span>
+                </div>
+
+                {/* Live SMS Bubble Preview */}
+                <div className="p-4 space-y-2 min-h-[96px]">
+                  {screenContent.trim() ? (
+                    <div className="flex justify-start">
+                      <div className="max-w-[90%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs space-y-1">
+                        <div className="text-[10px] font-mono text-slate-400">
+                          {screenSender.trim() || 'Incoming SMS'}
+                        </div>
+                        <p className="text-xs text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
+                          {screenContent}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+                      Incoming SMS bubble preview appears here as you type or choose a preset above.
+                    </div>
+                  )}
+                </div>
+
+                {/* Messenger Composer Footer */}
+                <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
+                  <div className="flex-1">
+                    <label htmlFor="screener-content" className="sr-only">
+                      Message Text
+                    </label>
+                    <textarea
+                      id="screener-content"
+                      rows={2}
+                      value={screenContent}
+                      onChange={(e) => setScreenContent(e.target.value)}
+                      placeholder="Type or paste incoming SMS message into the messenger box..."
+                      className="w-full resize-none px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Screen SMS</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="screener-sender"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Caller Number / Caller ID
+                    </label>
+                    <input
+                      id="screener-sender"
+                      type="text"
+                      value={screenSender}
+                      onChange={(e) => setScreenSender(e.target.value)}
+                      placeholder="e.g., +1-876-555-0194 or Unknown"
+                      className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="screener-content"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Call Summary / Transcript
+                    </label>
+                    <input
+                      id="screener-content"
+                      type="text"
+                      value={screenContent}
+                      onChange={(e) => setScreenContent(e.target.value)}
+                      placeholder="Paste suspicious call summary..."
+                      className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>Screen for Spam &amp; Scams</span>
+                </button>
+              </>
+            )}
           </form>
         )}
 

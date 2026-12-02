@@ -19,11 +19,13 @@ import {
   Sun,
   Moon,
   ShieldAlert,
+  MessageSquare,
 } from 'lucide-react';
 
 export type ActiveTab =
   | 'dashboard'
   | 'detector'
+  | 'sms'
   | 'url'
   | 'qr'
   | 'bulk'
@@ -65,6 +67,10 @@ export const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> 
   detector: {
     title: 'Email Threat Analyzer',
     subtitle: 'Multi-category email classifier, impersonation guard, attachments, and embedded URL extraction',
+  },
+  sms: {
+    title: 'SMS & Messenger Spam Detector',
+    subtitle: 'Interactive messenger box to screen incoming SMS texts for smishing, OTP theft, and scam links',
   },
   url: {
     title: 'Malicious URL Scanner',
@@ -140,6 +146,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       label: 'Threat Scanners',
       items: [
         { id: 'detector', label: 'Scan Email', icon: <Mail className="w-4 h-4 shrink-0" /> },
+        { id: 'sms', label: 'SMS Messenger', icon: <MessageSquare className="w-4 h-4 shrink-0" /> },
         { id: 'url', label: 'Scan URL', icon: <Link2 className="w-4 h-4 shrink-0" /> },
         { id: 'qr', label: 'QR Scanner', icon: <QrCode className="w-4 h-4 shrink-0" /> },
         { id: 'bulk', label: 'Bulk Scan', icon: <Layers className="w-4 h-4 shrink-0" /> },

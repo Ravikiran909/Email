@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Shield, Mail, BarChart3, Clock, AlertCircle, BellRing, X, Link2 } from 'lucide-react';
+import { Shield, Mail, BarChart3, Clock, AlertCircle, BellRing, X, Link2, MessageSquare } from 'lucide-react';
 import { Navbar, ActiveTab, TAB_TITLES } from './components/Navbar';
 import { EmailAnalyzer } from './components/EmailAnalyzer';
+import { SmsMessengerScanner } from './components/SmsMessengerScanner';
 import { UrlAnalyzer } from './components/UrlAnalyzer';
 import { QrScanner } from './components/QrScanner';
 import { BulkScanner } from './components/BulkScanner';
@@ -222,6 +223,11 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [threshold, setThreshold] = useState<number>(0.45);
   const [pendingUrlForAnalyzer, setPendingUrlForAnalyzer] = useState<string | null>(null);
+  const [pendingQrPayload, setPendingQrPayload] = useState<string | null>(null);
+  const [pendingSmsForScanner, setPendingSmsForScanner] = useState<{
+    sender: string;
+    body: string;
+  } | null>(null);
   const [dismissedPhishingCount, setDismissedPhishingCount] = useState<number | null>(null);
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
@@ -594,6 +600,8 @@ export default function App() {
       await signOutUser();
       setHasGmailToken(false);
       setPendingUrlForAnalyzer(null);
+      setPendingQrPayload(null);
+      setPendingSmsForScanner(null);
       setLatestUrlScan(null);
       setAiPrefillPrompt(null);
       setReportPrefill(null);
@@ -1089,13 +1097,14 @@ export default function App() {
   // Select a historical item to view
   const handleSelectPrediction = (prediction: PredictionResult) => {
     const subject = prediction.inputSnapshot?.subject || '';
+    const isQrRecord = prediction.id.startsWith('qr-') || subject.startsWith('QR Scan');
     const isUrlRecord =
       prediction.id.startsWith('url-') ||
       prediction.id.startsWith('bulk-url-') ||
       subject.startsWith('URL Scan:') ||
       subject.startsWith('Bulk URL:');
 
-    if (isUrlRecord) {
+    if (isUrlRecord || (isQrRecord && /^https?:\/\//i.test(prediction.inputSnapshot?.body?.trim() || ''))) {
       const urlMatch =
         prediction.inputSnapshot?.body?.match(/https?:\/\/[^\s"'<>]+/i)?.[0] ||
         subject.replace(/^(URL Scan:|Bulk URL:)\s*/i, '').trim();
@@ -1106,8 +1115,29 @@ export default function App() {
       }
     }
 
+    if (isQrRecord) {
+      setPendingQrPayload(prediction.inputSnapshot?.body || '');
+      setActiveTab('qr');
+      return;
+    }
+
+    const isSmsRecord = prediction.id.startsWith('sms-') || subject.startsWith('SMS Scan:');
+    if (isSmsRecord) {
+      setPendingSmsForScanner({
+        sender: prediction.inputSnapshot?.sender || 'Unknown Sender',
+        body: prediction.inputSnapshot?.body || '',
+      });
+      setActiveTab('sms');
+      return;
+    }
+
     setCurrentResult(prediction);
     setActiveTab('detector');
+  };
+
+  const handleRevisitQrScan = (prediction: PredictionResult) => {
+    setPendingQrPayload(prediction.inputSnapshot?.body || '');
+    setActiveTab('qr');
   };
 
   // Cross-view callbacks
@@ -1247,6 +1277,14 @@ export default function App() {
               >
                 <Link2 className="w-3.5 h-3.5 text-indigo-500" />
                 <span>Scan URL</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('sms')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Scan SMS</span>
               </button>
               <button
                 type="button"
@@ -1488,6 +1526,21 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'sms' && (
+                <SmsMessengerScanner
+                  threshold={threshold}
+                  onThresholdChange={setThreshold}
+                  onSaveToHistory={handleSaveExternalPrediction}
+                  onInspectUrl={handleInspectUrl}
+                  onAskAiAboutScan={handleAskAiAboutEmail}
+                  onRequestEmergencyAlert={(detection, channel) =>
+                    void handleOpenEmergencyAlertModal(detection, channel)
+                  }
+                  initialSms={pendingSmsForScanner}
+                  onClearInitialSms={() => setPendingSmsForScanner(null)}
+                />
+              )}
+
               {activeTab === 'url' && (
                 <UrlAnalyzer
                   initialUrl={pendingUrlForAnalyzer}
@@ -1505,6 +1558,8 @@ export default function App() {
                   threshold={threshold}
                   onSaveToHistory={handleSaveExternalPrediction}
                   onOpenInUrlAnalyzer={handleInspectUrl}
+                  initialPayload={pendingQrPayload}
+                  onClearInitialPayload={() => setPendingQrPayload(null)}
                 />
               )}
 
@@ -1529,6 +1584,8 @@ export default function App() {
                   onToggleMisclassified={handleToggleMisclassified}
                   onDeleteRecord={handleDeleteRecord}
                   onNavigateToDetector={() => setActiveTab('detector')}
+                  onNavigateToQrScanner={() => setActiveTab('qr')}
+                  onRevisitQrScan={handleRevisitQrScan}
                   onDownloadSuccess={handleDownloadSuccess}
                 />
               )}
@@ -1590,6 +1647,7 @@ export default function App() {
                       );
                     }
                   }}
+                  onOpenSmsScanner={() => setActiveTab('sms')}
                 />
               )}
 

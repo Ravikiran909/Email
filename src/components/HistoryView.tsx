@@ -22,6 +22,9 @@ import {
   RotateCcw,
   Sparkles,
   Link2,
+  QrCode,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import { PredictionResult, ScanClassification } from '../types';
 import { generatePredictionPdfReport } from '../services/pdfReportService';
@@ -35,6 +38,8 @@ interface HistoryViewProps {
   onToggleMisclassified: (id: string) => void;
   onDeleteRecord?: (id: string) => void;
   onNavigateToDetector: () => void;
+  onNavigateToQrScanner?: () => void;
+  onRevisitQrScan?: (prediction: PredictionResult) => void;
   onDownloadSuccess?: (info: {
     format: 'CSV' | 'JSON' | 'PDF';
     filename: string;
@@ -42,11 +47,11 @@ interface HistoryViewProps {
   }) => void;
 }
 
-type ScanTypeFilter = 'ALL' | 'EMAIL' | 'URL' | 'QR';
+type ScanTypeFilter = 'ALL' | 'EMAIL' | 'SMS' | 'URL' | 'QR';
 type ClassificationFilter = 'ALL' | ScanClassification;
 type DateFilter = 'all' | 'today' | '7d' | '30d';
 
-function getScanType(item: PredictionResult): 'EMAIL' | 'URL' | 'QR' {
+function getScanType(item: PredictionResult): 'EMAIL' | 'SMS' | 'URL' | 'QR' {
   const sub = item.inputSnapshot?.subject || '';
   if (
     item.id.startsWith('url-') ||
@@ -59,6 +64,9 @@ function getScanType(item: PredictionResult): 'EMAIL' | 'URL' | 'QR' {
   if (item.id.startsWith('qr-') || sub.startsWith('QR Scan')) {
     return 'QR';
   }
+  if (item.id.startsWith('sms-') || sub.startsWith('SMS Scan:')) {
+    return 'SMS';
+  }
   return 'EMAIL';
 }
 
@@ -70,6 +78,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onToggleMisclassified,
   onDeleteRecord,
   onNavigateToDetector,
+  onNavigateToQrScanner,
+  onRevisitQrScan,
   onDownloadSuccess,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -77,6 +87,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [scanTypeFilter, setScanTypeFilter] = useState<ScanTypeFilter>('ALL');
   const [classificationFilter, setClassificationFilter] = useState<ClassificationFilter>('ALL');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
+  const [qrSearchTerm, setQrSearchTerm] = useState('');
+  const [qrVerdictFilter, setQrVerdictFilter] = useState<'ALL' | 'SPAM' | 'NOT_SPAM'>('ALL');
+  const [showAllQrScans, setShowAllQrScans] = useState(false);
 
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
@@ -168,6 +181,34 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       );
     });
   }, [history, filterType, scanTypeFilter, classificationFilter, dateFilter, searchTerm]);
+
+  const qrHistory = useMemo(
+    () => history.filter((item) => getScanType(item) === 'QR'),
+    [history]
+  );
+
+  const filteredQrHistory = useMemo(() => {
+    const query = qrSearchTerm.trim().toLowerCase();
+    return qrHistory.filter((item) => {
+      if (qrVerdictFilter !== 'ALL' && item.prediction !== qrVerdictFilter) return false;
+      if (!query) return true;
+      return (
+        item.inputSnapshot.subject.toLowerCase().includes(query) ||
+        item.inputSnapshot.sender.toLowerCase().includes(query) ||
+        item.inputSnapshot.body.toLowerCase().includes(query) ||
+        (item.category && item.category.toLowerCase().includes(query))
+      );
+    });
+  }, [qrHistory, qrSearchTerm, qrVerdictFilter]);
+
+  const qrThreatCount = useMemo(
+    () => qrHistory.filter((item) => item.prediction === 'SPAM').length,
+    [qrHistory]
+  );
+
+  const visibleQrScans = showAllQrScans
+    ? filteredQrHistory
+    : filteredQrHistory.slice(0, 6);
 
   const toggleExpand = (id: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -507,6 +548,286 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         )}
       </div>
 
+      {/* Dedicated Scanned QR Codes Section */}
+      <section
+        aria-label="Scanned QR codes history"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+      >
+        <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Scanned QR Codes
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  ({qrHistory.length} total · {qrThreatCount} flagged)
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Quickly revisit QR payloads decoded in the QR Scanner, inspect risk verdicts, or copy raw contents.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {qrHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setScanTypeFilter((prev) => (prev === 'QR' ? 'ALL' : 'QR'))
+                }
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  scanTypeFilter === 'QR'
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                {scanTypeFilter === 'QR' ? 'Showing QR in Main Log' : 'Filter Main Log to QR Only'}
+              </button>
+            )}
+            {onNavigateToQrScanner && (
+              <button
+                type="button"
+                onClick={onNavigateToQrScanner}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Scan New QR</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {qrHistory.length === 0 ? (
+          <div className="p-6 text-center space-y-2">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              No QR code scans saved yet. Scan a QR code and click &ldquo;Save to History&rdquo; to revisit it here anytime.
+            </p>
+            {onNavigateToQrScanner && (
+              <button
+                type="button"
+                onClick={onNavigateToQrScanner}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-950 cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Open QR Scanner</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="p-4 sm:p-5 space-y-4">
+            {/* QR Section Filter Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1 sm:max-w-xs">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={qrSearchTerm}
+                  onChange={(e) => setQrSearchTerm(e.target.value)}
+                  placeholder="Search QR payload, domain, or type..."
+                  aria-label="Search scanned QR codes"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                {qrSearchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => setQrSearchTerm('')}
+                    aria-label="Clear QR search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setQrVerdictFilter('ALL')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                    qrVerdictFilter === 'ALL'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  All ({qrHistory.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrVerdictFilter('SPAM')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                    qrVerdictFilter === 'SPAM'
+                      ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Flagged ({qrThreatCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrVerdictFilter('NOT_SPAM')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                    qrVerdictFilter === 'NOT_SPAM'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Safe ({qrHistory.length - qrThreatCount})
+                </button>
+              </div>
+            </div>
+
+            {filteredQrHistory.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                No scanned QR codes match your current filter.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {visibleQrScans.map((qrItem) => {
+                    const isSpam = qrItem.prediction === 'SPAM';
+                    const hydratedQr = rehydratePredictionInsights(qrItem);
+                    const cls =
+                      hydratedQr.scanClassification || (isSpam ? 'Suspicious' : 'Safe');
+                    const typeMatch = qrItem.inputSnapshot.subject.match(/\(([^)]+)\)/);
+                    const payloadKind = typeMatch?.[1] || 'QR';
+                    const isHttpUrl = /^https?:\/\//i.test(qrItem.inputSnapshot.body.trim());
+
+                    return (
+                      <div
+                        key={qrItem.id}
+                        className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition-colors ${
+                          isSpam
+                            ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50/40 dark:bg-rose-950/20'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60'
+                        }`}
+                      >
+                        <div className="space-y-2 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400 uppercase">
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>{payloadKind}</span>
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded ${
+                                isSpam
+                                  ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                  : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {isSpam ? (
+                                <ShieldAlert className="w-3 h-3" />
+                              ) : (
+                                <ShieldCheck className="w-3 h-3" />
+                              )}
+                              <span>
+                                {cls} · {qrItem.spamScore}%
+                              </span>
+                            </span>
+                          </div>
+
+                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {qrItem.inputSnapshot.subject}
+                          </div>
+
+                          <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all line-clamp-2">
+                            {qrItem.inputSnapshot.body}
+                          </div>
+
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                            {new Date(qrItem.timestamp).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRevisitQrScan
+                                  ? onRevisitQrScan(qrItem)
+                                  : onSelectPrediction(hydratedQr)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              <QrCode className="w-3 h-3" />
+                              <span>Revisit QR</span>
+                            </button>
+
+                            {isHttpUrl && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectPrediction(hydratedQr)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium cursor-pointer"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Inspect URL</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) =>
+                                handleCopyBody(qrItem.id, qrItem.inputSnapshot.body, e)
+                              }
+                              aria-label="Copy QR payload"
+                              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                              title="Copy QR payload"
+                            >
+                              {copiedBodyId === qrItem.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            {onDeleteRecord && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleDelete(qrItem, e)}
+                                aria-label="Delete QR scan record"
+                                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                                title="Delete QR scan"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {filteredQrHistory.length > 6 && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllQrScans((prev) => !prev)}
+                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      {showAllQrScans
+                        ? 'Show fewer QR scans'
+                        : `Show all ${filteredQrHistory.length} scanned QR codes`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Main Records Container */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         {/* Controls Bar: Search & Advanced Filters */}
@@ -593,6 +914,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               >
                 <option value="ALL">All Scan Types</option>
                 <option value="EMAIL">Email Scans</option>
+                <option value="SMS">SMS Scans</option>
                 <option value="URL">URL Scans</option>
                 <option value="QR">QR Code Scans</option>
               </select>

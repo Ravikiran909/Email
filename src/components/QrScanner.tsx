@@ -27,12 +27,16 @@ interface QrScannerProps {
   threshold: number;
   onSaveToHistory: (prediction: PredictionResult) => Promise<void>;
   onOpenInUrlAnalyzer: (url: string) => void;
+  initialPayload?: string | null;
+  onClearInitialPayload?: () => void;
 }
 
 export const QrScanner: React.FC<QrScannerProps> = ({
   threshold,
   onSaveToHistory,
   onOpenInUrlAnalyzer,
+  initialPayload,
+  onClearInitialPayload,
 }) => {
   const [scanMode, setScanMode] = useState<'upload' | 'camera'>('upload');
   const [isDragging, setIsDragging] = useState(false);
@@ -71,6 +75,16 @@ export const QrScanner: React.FC<QrScannerProps> = ({
       stopCamera();
     };
   }, [stopCamera]);
+
+  useEffect(() => {
+    if (!initialPayload) return;
+    stopCamera();
+    setPreviewDataUrl(null);
+    setScanError(null);
+    setParsedQr(parseQrPayload(initialPayload, threshold));
+    setSavedRaw(initialPayload);
+    onClearInitialPayload?.();
+  }, [initialPayload, threshold, stopCamera, onClearInitialPayload]);
 
   const decodeImageElement = useCallback(
     (img: HTMLImageElement): string | null => {
