@@ -51,6 +51,57 @@ type ScanTypeFilter = 'ALL' | 'EMAIL' | 'SMS' | 'URL' | 'QR';
 type ClassificationFilter = 'ALL' | ScanClassification;
 type DateFilter = 'all' | 'today' | '7d' | '30d';
 
+function toLocalDateKey(timestamp: string): string {
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getSearchableDateStrings(timestamp: string): string[] {
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return [];
+
+  const yyyy = d.getFullYear();
+  const m = d.getMonth() + 1;
+  const day = d.getDate();
+  const mm = String(m).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+
+  return [
+    `${yyyy}-${mm}-${dd}`,
+    `${m}/${day}/${yyyy}`,
+    `${mm}/${dd}/${yyyy}`,
+    `${m}/${day}`,
+    `${mm}/${dd}`,
+    timestamp.slice(0, 10),
+    d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+    d.toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' }),
+    d.toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+  ].map((s) => s.toLowerCase());
+}
+
+function matchesScanDateQuery(timestamp: string, query: string): boolean {
+  if (!query) return false;
+  const dateStrings = getSearchableDateStrings(timestamp);
+  if (dateStrings.some((s) => s.includes(query))) {
+    return true;
+  }
+  const todayKey = toLocalDateKey(new Date().toISOString());
+  const yesterdayKey = toLocalDateKey(new Date(Date.now() - 86_400_000).toISOString());
+  const itemKey = toLocalDateKey(timestamp);
+  if (query === 'today' && itemKey === todayKey) return true;
+  if (query === 'yesterday' && itemKey === yesterdayKey) return true;
+  return false;
+}
+
 function getScanType(item: PredictionResult): 'EMAIL' | 'SMS' | 'URL' | 'QR' {
   const sub = item.inputSnapshot?.subject || '';
   if (
@@ -87,6 +138,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [scanTypeFilter, setScanTypeFilter] = useState<ScanTypeFilter>('ALL');
   const [classificationFilter, setClassificationFilter] = useState<ClassificationFilter>('ALL');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
+  const [selectedDate, setSelectedDate] = useState<string>('');
   const [qrSearchTerm, setQrSearchTerm] = useState('');
   const [qrVerdictFilter, setQrVerdictFilter] = useState<'ALL' | 'SPAM' | 'NOT_SPAM'>('ALL');
   const [showAllQrScans, setShowAllQrScans] = useState(false);
@@ -159,6 +211,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         if (dateFilter === '30d' && ts < now - 30 * 86_400_000) return false;
       }
 
+      if (selectedDate && toLocalDateKey(item.timestamp) !== selectedDate) {
+        return false;
+      }
+
       const query = searchTerm.trim().toLowerCase();
       if (!query) return true;
 
@@ -174,13 +230,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         item.inputSnapshot.subject.toLowerCase().includes(query) ||
         item.inputSnapshot.sender.toLowerCase().includes(query) ||
         item.inputSnapshot.body.toLowerCase().includes(query) ||
+        matchesScanDateQuery(item.timestamp, query) ||
         matchesStatus ||
         cls.toLowerCase().includes(query) ||
         (item.category && item.category.toLowerCase().includes(query)) ||
         item.detectedPatterns.some((p) => p.toLowerCase().includes(query))
       );
     });
-  }, [history, filterType, scanTypeFilter, classificationFilter, dateFilter, searchTerm]);
+  }, [history, filterType, scanTypeFilter, classificationFilter, dateFilter, selectedDate, searchTerm]);
 
   const qrHistory = useMemo(
     () => history.filter((item) => getScanType(item) === 'QR'),
@@ -196,6 +253,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         item.inputSnapshot.subject.toLowerCase().includes(query) ||
         item.inputSnapshot.sender.toLowerCase().includes(query) ||
         item.inputSnapshot.body.toLowerCase().includes(query) ||
+        matchesScanDateQuery(item.timestamp, query) ||
         (item.category && item.category.toLowerCase().includes(query))
       );
     });
@@ -469,7 +527,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     filterType !== 'ALL' ||
     scanTypeFilter !== 'ALL' ||
     classificationFilter !== 'ALL' ||
-    dateFilter !== 'all';
+    dateFilter !== 'all' ||
+    selectedDate !== '';
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -843,20 +902,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              {/* Search Bar */}
+              {/* Local Search Bar (Sender, Subject, or Scan Date) */}
               <div className="relative flex-1 sm:flex-initial">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="Search sender, URL, subject..."
+                  aria-label="Search scan history by sender, subject, or scan date"
+                  placeholder="Search sender, subject, or scan date..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-9 pr-8 py-1.5 text-xs border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 w-full sm:w-64 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  className="pl-9 pr-8 py-1.5 text-xs border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 w-full sm:w-72 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />
                 {searchTerm && (
                   <button
                     type="button"
                     onClick={() => setSearchTerm('')}
+                    aria-label="Clear search query"
                     className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -947,6 +1008,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <option value="30d">Last 30 Days</option>
               </select>
 
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  aria-label="Filter by exact scan date"
+                  title="Filter by exact scan date"
+                  className="px-2.5 py-1 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 rounded-lg"
+                />
+                {selectedDate && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate('')}
+                    aria-label="Clear selected scan date"
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
               {hasActiveFilters && (
                 <button
                   type="button"
@@ -956,6 +1038,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     setScanTypeFilter('ALL');
                     setClassificationFilter('ALL');
                     setDateFilter('all');
+                    setSelectedDate('');
                   }}
                   className="text-xs font-medium text-cyan-600 dark:text-cyan-400 hover:underline px-2 cursor-pointer"
                 >
@@ -1112,6 +1195,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   setScanTypeFilter('ALL');
                   setClassificationFilter('ALL');
                   setDateFilter('all');
+                  setSelectedDate('');
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-cyan-700 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-500/15 rounded-lg cursor-pointer"
               >
